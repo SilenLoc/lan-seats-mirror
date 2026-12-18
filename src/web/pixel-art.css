@@ -8,11 +8,11 @@
  * Principles taken from the trend page:
  *  - compact indexed palette, flat colors, no gradients on surfaces
  *  - hard stair-stepped edges: radius 0, hard offset shadows, thick borders
- *  - bitmap faces at integer sizes; all-caps reserved for short labels
+ *  - readable, solid faces (rounded display, humanist body); all-caps reserved for short labels
  *  - graph-paper grid behind the page
  */
 
-@import url("https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Pixelify+Sans:wght@400..700&family=Silkscreen:wght@400;700&display=swap");
+@import url("https://fonts.googleapis.com/css2?family=Fredoka:wght@400..700&family=Nunito:wght@400..900&display=swap");
 
 /* ---------- Theme tokens ---------- */
 
@@ -54,12 +54,12 @@
   --depth: 0;
   --noise: 0;
 
-  /* pixel-specific tokens */
+  /* theme-specific tokens */
   --pixel-shadow: #07080d;
   --pixel-grid: rgb(255 255 255 / 0.04);
-  --font-pixel-display: "Press Start 2P", monospace;
-  --font-pixel-body: "Pixelify Sans", system-ui, sans-serif;
-  --font-pixel-label: "Silkscreen", monospace;
+  --font-pixel-display: "Fredoka", "Nunito", system-ui, sans-serif;
+  --font-pixel-body: "Nunito", system-ui, sans-serif;
+  --font-pixel-label: "Nunito", system-ui, sans-serif;
 }
 
 /* ---------- Page ---------- */
@@ -87,8 +87,6 @@
   border-radius: 0;
 }
 
-[data-theme="pixel-art"] img,
-[data-theme="pixel-art"] svg,
 [data-theme="pixel-art"] canvas {
   image-rendering: pixelated;
 }
@@ -97,8 +95,8 @@
 
 [data-theme="pixel-art"] :is(h1, h2, h3, h4) {
   font-family: var(--font-pixel-display);
-  font-weight: 400;
-  line-height: 1.4;
+  font-weight: 600;
+  line-height: 1.25;
   letter-spacing: 0;
 }
 
@@ -107,10 +105,11 @@
 [data-theme="pixel-art"] h3,
 [data-theme="pixel-art"] h4 { font-size: 16px; }
 
-/* Short all-caps labels in the Silkscreen face */
+/* Short all-caps labels */
 .pixel-label {
   font-family: var(--font-pixel-label);
-  font-size: 16px;
+  font-size: 15px;
+  font-weight: 800;
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
