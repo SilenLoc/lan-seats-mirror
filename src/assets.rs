@@ -10,6 +10,11 @@ const ASSETS: &[(&str, &str, &str)] = &[
         include_str!("web/h.js"),
     ),
     (
+        "planner.js",
+        "text/javascript; charset=utf-8",
+        include_str!("web/planner.js"),
+    ),
+    (
         "app.css",
         "text/css; charset=utf-8",
         include_str!("web/app.css"),

@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS rooms (
   rows INTEGER NOT NULL,
   cols INTEGER NOT NULL,
   blocked TEXT NOT NULL DEFAULT '[]',
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  layout TEXT
 );
 CREATE TABLE IF NOT EXISTS seats (
   room_id INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
@@ -49,7 +50,21 @@ CREATE TABLE IF NOT EXISTS messages (
 
 fn init(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")?;
-    conn.execute_batch(SCHEMA)
+    conn.execute_batch(SCHEMA)?;
+    migrate(conn)
+}
+
+/// Brings databases made by older versions up to date.
+fn migrate(conn: &Connection) -> rusqlite::Result<()> {
+    // 0.3: rooms get a free-form plan (JSON). Without one, a room is the old
+    // grid of `rows` × `cols` seats minus the `blocked` cells.
+    let has_layout = conn
+        .prepare("SELECT 1 FROM pragma_table_info('rooms') WHERE name = 'layout'")?
+        .exists([])?;
+    if !has_layout {
+        conn.execute_batch("ALTER TABLE rooms ADD COLUMN layout TEXT")?;
+    }
+    Ok(())
 }
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {

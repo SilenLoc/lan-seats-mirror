@@ -94,15 +94,6 @@ pub fn text(value: &str, label: &str, min: usize, max: usize) -> AppResult<Strin
     Ok(s.to_string())
 }
 
-pub fn whole(value: Option<i64>, label: &str, min: i64, max: i64) -> AppResult<i64> {
-    match value {
-        Some(v) if (min..=max).contains(&v) => Ok(v),
-        _ => Err(AppError::bad_request(format!(
-            "{label} must be a whole number from {min} to {max}"
-        ))),
-    }
-}
-
 pub fn username(value: &str) -> AppResult<String> {
     let s = text(value, "Username", 3, 32)?.to_lowercase();
     if !s

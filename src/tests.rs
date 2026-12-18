@@ -117,6 +117,7 @@ async fn pages_and_assets_are_served() {
         "/board",
         "/signup",
         "/static/h.js",
+        "/static/planner.js",
         "/static/app.css",
     ] {
         let r = send!(app, Method::GET, uri, None);
@@ -206,6 +207,30 @@ async fn first_signup_is_admin_and_later_ones_need_an_invite() {
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
 }
 
+/// POSTs JSON like the planner does.
+macro_rules! send_json {
+    ($app:expr, $uri:expr, $cookie:expr, $body:expr) => {{
+        let req = test::TestRequest::post()
+            .uri($uri)
+            .peer_addr("127.0.0.1:4000".parse().unwrap())
+            .cookie($cookie.clone())
+            .set_json($body)
+            .to_request();
+        let resp = test::call_service(&$app, req).await;
+        let status = resp.status();
+        let body = String::from_utf8(test::read_body(resp).await.to_vec()).unwrap();
+        (status, body)
+    }};
+}
+
+fn seat(id: i64, x: i64, y: i64) -> serde_json::Value {
+    serde_json::json!({ "id": id, "kind": "seat", "x": x, "y": y })
+}
+
+fn plan(width: i64, height: i64, items: &[serde_json::Value]) -> serde_json::Value {
+    serde_json::json!({ "name": "Hall", "layout": { "width": width, "height": height, "items": items } })
+}
+
 #[actix_web::test]
 async fn users_can_only_take_free_seats_and_free_their_own() {
     let state = new_state();
@@ -216,21 +241,60 @@ async fn users_can_only_take_free_seats_and_free_their_own() {
     let code = invite!(app, admin);
     let (_, carol) = signup!(app, "carol", &code);
 
+    // A new room opens in the planner.
     let r = send!(
         app,
         Method::POST,
         "/admin/rooms",
         Some(&admin),
-        &[("name", "Hall"), ("rows", "2"), ("cols", "2")]
+        &[("name", "Hall"), ("template", "empty")]
     );
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    assert_eq!(r.location.as_deref(), Some("/admin/rooms/1/plan"));
+    let r = send!(app, Method::GET, "/admin/rooms/1/plan", Some(&admin));
     assert_eq!(r.status, StatusCode::OK);
-    assert!(r.body.contains("Created"));
+    assert!(r.body.contains("data-plan="));
+    assert!(r.body.contains("/static/planner.js"));
+    let r = send!(app, Method::GET, "/admin/rooms/1/plan", Some(&bob));
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = send!(app, Method::GET, "/admin/rooms/1", Some(&admin));
+    assert_eq!(r.location.as_deref(), Some("/admin/rooms/1/plan"));
+
+    // Three seats and a table, which is not a seat.
+    let table = serde_json::json!({ "id": 9, "kind": "table", "x": 0, "y": 2, "w": 2, "h": 1, "label": "Snacks" });
+    let (status, body) = send_json!(
+        app,
+        "/admin/rooms/1/plan",
+        admin,
+        &plan(
+            2,
+            3,
+            &[seat(1, 0, 0), seat(2, 1, 0), seat(3, 1, 1), table.clone()]
+        )
+    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = send_json!(
+        app,
+        "/admin/rooms/1/plan",
+        bob,
+        &plan(2, 3, &[seat(1, 0, 0)])
+    );
+    assert_eq!(status, StatusCode::FORBIDDEN);
 
     let r = send!(app, Method::POST, "/seats/1/0/0/take", Some(&bob));
     assert_eq!(r.status, StatusCode::OK);
+    assert!(r.body.contains("Snacks"), "furniture is drawn on the plan");
     let r = send!(app, Method::POST, "/seats/1/0/0/take", Some(&carol));
     assert_eq!(r.status, StatusCode::CONFLICT);
     assert!(r.body.contains("toast-item"), "errors are shown as a toast");
+    let r = send!(app, Method::POST, "/seats/1/2/0/take", Some(&carol));
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "a table is not a seat");
+    let r = send!(app, Method::POST, "/seats/1/1/0/take", Some(&carol));
+    assert_eq!(
+        r.status,
+        StatusCode::BAD_REQUEST,
+        "an empty cell is not a seat"
+    );
 
     // Moving frees the old seat.
     let r = send!(app, Method::POST, "/seats/1/0/1/take", Some(&carol));
@@ -252,50 +316,128 @@ async fn users_can_only_take_free_seats_and_free_their_own() {
     assert!(r.body.contains("Pick a free seat"));
     assert!(r.body.contains("A1: bob"));
 
-    // The admin cannot turn an occupied seat into a gap, but can clear it first.
-    let r = send!(
+    // A seat that moves takes its occupant along, with its new label.
+    let mut moved = seat(1, 0, 1);
+    moved["label"] = serde_json::json!("VIP");
+    let (status, body) = send_json!(
         app,
-        Method::POST,
-        "/admin/rooms/1/seats/0/0/toggle",
-        Some(&admin)
+        "/admin/rooms/1/plan",
+        admin,
+        &plan(2, 3, &[moved, seat(2, 1, 0), seat(3, 1, 1), table.clone()])
     );
-    assert_eq!(r.status, StatusCode::CONFLICT);
-    let r = send!(
-        app,
-        Method::POST,
-        "/admin/rooms/1/seats/0/0/clear",
-        Some(&admin)
-    );
-    assert_eq!(r.status, StatusCode::OK);
-    let r = send!(
-        app,
-        Method::POST,
-        "/admin/rooms/1/seats/0/0/toggle",
-        Some(&admin)
-    );
-    assert_eq!(r.status, StatusCode::OK);
-    let r = send!(app, Method::POST, "/seats/1/0/0/take", Some(&bob));
-    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains(r#""evicted":0"#), "{body}");
+    assert!(body.contains(r#"{"row":1,"col":0,"name":"bob"}"#), "{body}");
+    let r = send!(app, Method::GET, "/", Some(&bob));
+    assert!(r.body.contains("Hall / VIP"), "{}", r.body);
 
-    // Shrinking the room drops seats outside it.
-    let r = send!(app, Method::POST, "/seats/1/1/1/take", Some(&bob));
-    assert_eq!(r.status, StatusCode::OK);
+    // Plans that make no sense are refused.
+    for (bad, why) in [
+        (
+            plan(2, 3, &[seat(1, 0, 0), seat(2, 0, 0)]),
+            "two seats on one spot",
+        ),
+        (plan(2, 3, &[seat(1, 0, 0), seat(1, 1, 0)]), "duplicate id"),
+        (plan(2, 3, &[seat(1, 2, 0)]), "outside the room"),
+        (plan(0, 3, &[]), "no width"),
+        (plan(41, 3, &[]), "too wide"),
+        (
+            plan(
+                2,
+                3,
+                &[serde_json::json!({ "id": 1, "kind": "seat", "x": 0, "y": 0, "w": 2 })],
+            ),
+            "wide seat",
+        ),
+        (
+            plan(
+                2,
+                3,
+                &[serde_json::json!({ "id": 1, "kind": "sofa", "x": 0, "y": 0 })],
+            ),
+            "unknown kind",
+        ),
+    ] {
+        let (status, body) = send_json!(app, "/admin/rooms/1/plan", admin, &bad);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{why}: {body}");
+    }
+
+    // The admin can clear a seat; the planner gets the new occupancy back.
     let r = send!(
         app,
         Method::POST,
-        "/admin/rooms/1",
-        Some(&admin),
-        &[("name", "Hall"), ("rows", "1"), ("cols", "2")]
+        "/admin/rooms/1/seats/1/0/clear",
+        Some(&admin)
     );
-    assert!(
-        r.body.contains("1 person sat outside the room"),
-        "{}",
-        r.body
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.body.contains(r#""seats":[]"#), "{}", r.body);
+
+    // Removing a seat someone sits in frees it.
+    let r = send!(app, Method::POST, "/seats/1/0/1/take", Some(&bob));
+    assert_eq!(r.status, StatusCode::OK);
+    let (status, body) = send_json!(
+        app,
+        "/admin/rooms/1/plan",
+        admin,
+        &plan(2, 3, &[seat(1, 0, 1), seat(3, 1, 1)])
     );
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(r#""evicted":1"#), "{body}");
 
     // Logged-out visitors cannot sit.
-    let r = send!(app, Method::POST, "/seats/1/0/1/take", None);
+    let r = send!(app, Method::POST, "/seats/1/1/0/take", None);
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+}
+
+#[actix_web::test]
+async fn templates_give_rooms_to_start_from() {
+    let state = new_state();
+    let app = app!(state);
+    let (_, admin) = signup!(app, "alice", "");
+    for template in ["rows", "tables", "empty"] {
+        let r = send!(
+            app,
+            Method::POST,
+            "/admin/rooms",
+            Some(&admin),
+            &[("name", template), ("template", template)]
+        );
+        assert_eq!(r.status, StatusCode::SEE_OTHER, "{template}: {}", r.body);
+    }
+    let rooms = crate::store::rooms(&state.db()).unwrap();
+    let seats: Vec<usize> = rooms.iter().map(crate::store::Room::seat_count).collect();
+    assert_eq!(seats, [72, 84, 0]);
+    for room in rooms {
+        room.layout
+            .clone()
+            .validated()
+            .expect("templates are valid plans");
+    }
+    let r = send!(
+        app,
+        Method::POST,
+        "/admin/rooms",
+        Some(&admin),
+        &[("name", "x"), ("template", "castle")]
+    );
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+}
+
+#[actix_web::test]
+async fn rooms_from_before_the_planner_become_plans() {
+    let state = new_state();
+    state
+        .db()
+        .execute(
+            "INSERT INTO rooms (name, rows, cols, blocked, created_at) VALUES ('Old', 2, 3, '[\"0:1\"]', 0)",
+            [],
+        )
+        .unwrap();
+    let room = crate::store::room(&state.db(), 1).unwrap();
+    assert_eq!((room.layout.width, room.layout.height), (3, 2));
+    assert_eq!(room.seat_count(), 5);
+    assert!(room.layout.seat_at((0, 1)).is_none());
+    assert_eq!(room.label_of((1, 2)), "B3");
 }
 
 #[actix_web::test]

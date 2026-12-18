@@ -4,6 +4,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     auth::{User, random_token},
@@ -11,8 +12,14 @@ use crate::{
     state::now_ms,
 };
 
-pub const MAX_GRID: i64 = 30;
+/// Largest width or height of a room, in cells.
+pub const MAX_GRID: i64 = 40;
+/// Most things a room plan may hold.
+pub const MAX_ITEMS: usize = 1600;
+const LABEL_MAX: usize = 40;
+const SEAT_LABEL_MAX: usize = 8;
 
+/// `(row, col)`: the cell a seat sits in.
 pub type Cell = (i64, i64);
 
 pub struct Occupant {
@@ -20,19 +27,191 @@ pub struct Occupant {
     pub name: String,
 }
 
+/// What can be placed on a room plan. Only seats can be sat in; everything
+/// else is furniture that shapes the room.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Seat,
+    Table,
+    Round,
+    Stage,
+    Screen,
+    Wall,
+    Door,
+    Window,
+    Pillar,
+    Plant,
+    Zone,
+    Text,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Seat => "seat",
+            Self::Table => "table",
+            Self::Round => "round",
+            Self::Stage => "stage",
+            Self::Screen => "screen",
+            Self::Wall => "wall",
+            Self::Door => "door",
+            Self::Window => "window",
+            Self::Pillar => "pillar",
+            Self::Plant => "plant",
+            Self::Zone => "zone",
+            Self::Text => "text",
+        }
+    }
+
+    /// Drawing order: zones at the bottom, seats on top.
+    pub fn layer(self) -> u8 {
+        match self {
+            Self::Zone => 0,
+            Self::Text => 2,
+            Self::Seat => 3,
+            _ => 1,
+        }
+    }
+}
+
+fn one() -> i64 {
+    1
+}
+
+/// One thing on the plan, covering `w` × `h` cells from its top-left cell `(x, y)`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    /// Stable across edits, so an occupant moves along with their seat.
+    pub id: i64,
+    pub kind: Kind,
+    pub x: i64,
+    pub y: i64,
+    #[serde(default = "one")]
+    pub w: i64,
+    #[serde(default = "one")]
+    pub h: i64,
+    #[serde(default)]
+    pub label: String,
+}
+
+impl Item {
+    pub fn cell(&self) -> Cell {
+        (self.y, self.x)
+    }
+
+    /// A seat's own label, or its row letter and column number.
+    pub fn seat_label(&self) -> String {
+        if self.label.is_empty() {
+            seat_label(self.cell())
+        } else {
+            self.label.clone()
+        }
+    }
+}
+
+/// A top-down room plan on a grid of `width` × `height` cells.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Layout {
+    pub width: i64,
+    pub height: i64,
+    pub items: Vec<Item>,
+}
+
+impl Layout {
+    pub fn seats(&self) -> impl Iterator<Item = &Item> {
+        self.items.iter().filter(|i| i.kind == Kind::Seat)
+    }
+
+    pub fn seat_at(&self, cell: Cell) -> Option<&Item> {
+        self.seats().find(|i| i.cell() == cell)
+    }
+
+    /// Checks a plan sent by the planner and tidies its labels.
+    pub fn validated(mut self) -> AppResult<Self> {
+        let bad = |m: String| Err(AppError::bad_request(m));
+        if !(1..=MAX_GRID).contains(&self.width) || !(1..=MAX_GRID).contains(&self.height) {
+            return bad(format!(
+                "The room must be 1 to {MAX_GRID} cells wide and deep"
+            ));
+        }
+        if self.items.len() > MAX_ITEMS {
+            return bad(format!("A room can hold at most {MAX_ITEMS} things"));
+        }
+        let mut ids = BTreeSet::new();
+        let mut seats = BTreeSet::new();
+        for item in &mut self.items {
+            if item.id <= 0 || !ids.insert(item.id) {
+                return bad("Every item needs its own id".into());
+            }
+            if item.kind == Kind::Seat && (item.w != 1 || item.h != 1) {
+                return bad("A seat takes exactly one cell".into());
+            }
+            if item.x < 0
+                || item.y < 0
+                || item.w < 1
+                || item.h < 1
+                || item.x + item.w > self.width
+                || item.y + item.h > self.height
+            {
+                return bad(format!("A {} sticks out of the room", item.kind.as_str()));
+            }
+            if item.kind == Kind::Seat && !seats.insert(item.cell()) {
+                return bad("Two seats are on the same spot".into());
+            }
+            item.label = item.label.trim().to_string();
+            let max = if item.kind == Kind::Seat {
+                SEAT_LABEL_MAX
+            } else {
+                LABEL_MAX
+            };
+            if item.label.chars().count() > max {
+                return bad(format!(
+                    "A {} label can be at most {max} characters",
+                    item.kind.as_str()
+                ));
+            }
+        }
+        Ok(self)
+    }
+
+    /// The plan of a room made before the planner existed: a full grid of
+    /// seats with some cells left out.
+    fn from_grid(rows: i64, cols: i64, gaps: &BTreeSet<Cell>) -> Self {
+        let mut items = Vec::new();
+        for row in 0..rows {
+            for col in 0..cols {
+                if !gaps.contains(&(row, col)) {
+                    items.push(Item {
+                        id: row * 1000 + col + 1,
+                        kind: Kind::Seat,
+                        x: col,
+                        y: row,
+                        w: 1,
+                        h: 1,
+                        label: String::new(),
+                    });
+                }
+            }
+        }
+        Self {
+            width: cols,
+            height: rows,
+            items,
+        }
+    }
+}
+
 pub struct Room {
     pub id: i64,
     pub name: String,
-    pub rows: i64,
-    pub cols: i64,
-    /// Cells that are not seats: aisles, tables, pillars.
-    pub gaps: BTreeSet<Cell>,
+    pub layout: Layout,
     pub seats: HashMap<Cell, Occupant>,
 }
 
 impl Room {
-    pub fn seat_count(&self) -> i64 {
-        self.rows * self.cols - i64::try_from(self.gaps.len()).unwrap_or(0)
+    pub fn seat_count(&self) -> usize {
+        self.layout.seats().count()
     }
 
     pub fn seated(&self) -> usize {
@@ -45,6 +224,27 @@ impl Room {
             .find(|(_, o)| o.user_id == user_id)
             .map(|(cell, _)| *cell)
     }
+
+    pub fn label_of(&self, cell: Cell) -> String {
+        self.layout
+            .seat_at(cell)
+            .map_or_else(|| seat_label(cell), Item::seat_label)
+    }
+}
+
+/// Row letters A..Z, then AA, AB, ... and the 1-based column number.
+pub fn seat_label((row, col): Cell) -> String {
+    let mut letters = Vec::new();
+    let mut n = row;
+    loop {
+        letters.push(char::from(b'A' + u8::try_from(n % 26).unwrap_or(0)));
+        n = n / 26 - 1;
+        if n < 0 {
+            break;
+        }
+    }
+    letters.reverse();
+    format!("{}{}", letters.into_iter().collect::<String>(), col + 1)
 }
 
 pub struct Message {
@@ -61,8 +261,8 @@ pub struct Member {
     pub display_name: String,
     pub is_admin: bool,
     pub created_at: i64,
-    /// Room id, room name and cell.
-    pub seat: Option<(i64, String, Cell)>,
+    /// Room name and seat label.
+    pub seat: Option<(String, String)>,
 }
 
 pub struct Invite {
@@ -73,7 +273,7 @@ pub struct Invite {
     pub used_by: Option<String>,
 }
 
-// ---------- Gaps are stored as a JSON list of "row:col" ----------
+// ---------- Rooms from before the planner store gaps as a JSON list of "row:col" ----------
 
 fn parse_gaps(json: &str) -> AppResult<BTreeSet<Cell>> {
     let keys: Vec<String> = serde_json::from_str(json)?;
@@ -86,16 +286,11 @@ fn parse_gaps(json: &str) -> AppResult<BTreeSet<Cell>> {
         .collect())
 }
 
-fn gaps_json(gaps: &BTreeSet<Cell>) -> String {
-    let keys: Vec<String> = gaps.iter().map(|(r, c)| format!("{r}:{c}")).collect();
-    serde_json::Value::from(keys).to_string()
-}
-
 // ---------- Reads ----------
 
 pub fn rooms(conn: &Connection) -> AppResult<Vec<Room>> {
     let mut rooms = conn
-        .prepare("SELECT id, name, rows, cols, blocked FROM rooms ORDER BY id")?
+        .prepare("SELECT id, name, rows, cols, blocked, layout FROM rooms ORDER BY id")?
         .query_map([], |r| {
             Ok((
                 r.get(0)?,
@@ -103,16 +298,19 @@ pub fn rooms(conn: &Connection) -> AppResult<Vec<Room>> {
                 r.get(2)?,
                 r.get(3)?,
                 r.get::<_, String>(4)?,
+                r.get::<_, Option<String>>(5)?,
             ))
         })?
         .map(|row| {
-            let (id, name, rows, cols, gaps) = row?;
+            let (id, name, rows, cols, gaps, layout) = row?;
+            let layout = match layout {
+                Some(json) => serde_json::from_str(&json)?,
+                None => Layout::from_grid(rows, cols, &parse_gaps(&gaps)?),
+            };
             Ok(Room {
                 id,
                 name,
-                rows,
-                cols,
-                gaps: parse_gaps(&gaps)?,
+                layout,
                 seats: HashMap::new(),
             })
         })
@@ -169,19 +367,25 @@ pub fn messages(conn: &Connection, limit: i64) -> AppResult<Vec<Message>> {
 }
 
 pub fn members(conn: &Connection) -> AppResult<Vec<Member>> {
+    let rooms = rooms(conn)?;
     Ok(conn
         .prepare(
             "SELECT u.id, u.username, u.display_name, u.is_admin, u.created_at,
-                    s.room_id, r.name, s.row, s.col
+                    s.room_id, s.row, s.col
                FROM users u
                LEFT JOIN seats s ON s.user_id = u.id
-               LEFT JOIN rooms r ON r.id = s.room_id
               ORDER BY u.id",
         )?
         .query_map([], |r| {
             let room_id: Option<i64> = r.get(5)?;
             let seat = match room_id {
-                Some(id) => Some((id, r.get(6)?, (r.get(7)?, r.get(8)?))),
+                Some(id) => {
+                    let cell = (r.get(6)?, r.get(7)?);
+                    rooms
+                        .iter()
+                        .find(|room| room.id == id)
+                        .map(|room| (room.name.clone(), room.label_of(cell)))
+                }
                 None => None,
             };
             Ok(Member {
@@ -334,8 +538,7 @@ pub fn take_seat(conn: &mut Connection, user: &User, room_id: i64, cell: Cell) -
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let room = room(&tx, room_id)?;
     let (row, col) = cell;
-    if !(0..room.rows).contains(&row) || !(0..room.cols).contains(&col) || room.gaps.contains(&cell)
-    {
+    if room.layout.seat_at(cell).is_none() {
         return Err(AppError::bad_request("That spot is not a seat"));
     }
     match room.seats.get(&cell) {
@@ -369,64 +572,134 @@ pub fn clear_seat(conn: &Connection, room_id: i64, (row, col): Cell) -> AppResul
 
 // ---------- Rooms ----------
 
-pub fn create_room(conn: &Connection, name: &str, rows: i64, cols: i64) -> AppResult<i64> {
+/// Starting points for a new room.
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Template {
+    #[default]
+    Empty,
+    /// Rows of seats facing a screen, with an aisle down the middle.
+    Rows,
+    /// Rows of long tables with seats on both sides.
+    Tables,
+}
+
+impl Template {
+    pub fn layout(self) -> Layout {
+        let mut items = Vec::new();
+        let mut add = |kind, x, y, w, h, label: &str| {
+            let id = i64::try_from(items.len()).unwrap_or(0) + 1;
+            items.push(Item {
+                id,
+                kind,
+                x,
+                y,
+                w,
+                h,
+                label: label.to_string(),
+            });
+        };
+        match self {
+            Self::Empty => {
+                add(Kind::Stage, 6, 0, 8, 2, "Stage");
+                Layout {
+                    width: 20,
+                    height: 14,
+                    items,
+                }
+            }
+            Self::Rows => {
+                add(Kind::Screen, 3, 0, 9, 1, "Screen");
+                for row in 0..6 {
+                    for col in (1..7).chain(8..14) {
+                        add(Kind::Seat, col, row + 2, 1, 1, "");
+                    }
+                }
+                add(Kind::Door, 14, 8, 1, 2, "");
+                Layout {
+                    width: 15,
+                    height: 10,
+                    items,
+                }
+            }
+            Self::Tables => {
+                add(Kind::Stage, 5, 0, 8, 2, "Stage");
+                for block in 0..3 {
+                    let y = 3 + block * 4;
+                    for (x0, x1) in [(1, 8), (10, 17)] {
+                        for x in x0..x1 {
+                            add(Kind::Seat, x, y, 1, 1, "");
+                        }
+                        add(Kind::Table, x0, y + 1, x1 - x0, 1, "");
+                        for x in x0..x1 {
+                            add(Kind::Seat, x, y + 2, 1, 1, "");
+                        }
+                    }
+                }
+                add(Kind::Door, 0, 13, 1, 2, "");
+                Layout {
+                    width: 18,
+                    height: 15,
+                    items,
+                }
+            }
+        }
+    }
+}
+
+pub fn create_room(conn: &Connection, name: &str, template: Template) -> AppResult<i64> {
+    let layout = template.layout();
     conn.execute(
-        "INSERT INTO rooms (name, rows, cols, created_at) VALUES (?1, ?2, ?3, ?4)",
-        params![name, rows, cols, now_ms()],
+        "INSERT INTO rooms (name, rows, cols, layout, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            name,
+            layout.height,
+            layout.width,
+            serde_json::to_string(&layout)?,
+            now_ms()
+        ],
     )?;
     Ok(conn.last_insert_rowid())
 }
 
-/// Renames or resizes a room. Returns how many people lost their seat because
-/// it is now outside the room.
-pub fn update_room(
-    conn: &mut Connection,
-    id: i64,
-    name: &str,
-    rows: i64,
-    cols: i64,
-) -> AppResult<usize> {
+/// Saves a room's name and plan. People keep their seat when it moved (it
+/// keeps its id); returns how many lost theirs because it was removed.
+pub fn save_room(conn: &mut Connection, id: i64, name: &str, layout: &Layout) -> AppResult<usize> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let room = room(&tx, id)?;
-    let gaps: BTreeSet<Cell> = room
-        .gaps
-        .into_iter()
-        .filter(|(r, c)| *r < rows && *c < cols)
-        .collect();
+    let sitting = tx
+        .prepare("SELECT row, col, user_id, since FROM seats WHERE room_id = ?1")?
+        .query_map([id], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?, r.get(3)?)))?
+        .collect::<rusqlite::Result<Vec<(Cell, i64, i64)>>>()?;
+    tx.execute("DELETE FROM seats WHERE room_id = ?1", [id])?;
+    let mut evicted = 0;
+    for (cell, user_id, since) in sitting {
+        let moved_to = room
+            .layout
+            .seat_at(cell)
+            .and_then(|old| layout.seats().find(|new| new.id == old.id))
+            .map(Item::cell);
+        if let Some((row, col)) = moved_to {
+            tx.execute(
+                "INSERT INTO seats (room_id, row, col, user_id, since) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, row, col, user_id, since],
+            )?;
+        } else {
+            evicted += 1;
+        }
+    }
     tx.execute(
-        "UPDATE rooms SET name = ?1, rows = ?2, cols = ?3, blocked = ?4 WHERE id = ?5",
-        params![name, rows, cols, gaps_json(&gaps), id],
-    )?;
-    let evicted = tx.execute(
-        "DELETE FROM seats WHERE room_id = ?1 AND (row >= ?2 OR col >= ?3)",
-        params![id, rows, cols],
+        "UPDATE rooms SET name = ?1, rows = ?2, cols = ?3, blocked = '[]', layout = ?4 WHERE id = ?5",
+        params![
+            name,
+            layout.height,
+            layout.width,
+            serde_json::to_string(layout)?,
+            id
+        ],
     )?;
     tx.commit()?;
     Ok(evicted)
-}
-
-/// Turns a free seat into a gap, or a gap back into a seat. An occupied seat
-/// must be cleared first.
-pub fn toggle_gap(conn: &mut Connection, id: i64, cell: Cell) -> AppResult<()> {
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let mut room = room(&tx, id)?;
-    if !(0..room.rows).contains(&cell.0) || !(0..room.cols).contains(&cell.1) {
-        return Err(AppError::bad_request("That cell is outside the room"));
-    }
-    if room.seats.contains_key(&cell) {
-        return Err(AppError::conflict(
-            "Someone sits there. Remove them from the seat first.",
-        ));
-    }
-    if !room.gaps.remove(&cell) {
-        room.gaps.insert(cell);
-    }
-    tx.execute(
-        "UPDATE rooms SET blocked = ?1 WHERE id = ?2",
-        params![gaps_json(&room.gaps), id],
-    )?;
-    tx.commit()?;
-    Ok(())
 }
 
 pub fn delete_room(conn: &Connection, id: i64) -> AppResult<()> {

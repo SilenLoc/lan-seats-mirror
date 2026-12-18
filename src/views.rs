@@ -6,7 +6,7 @@ use maud::{DOCTYPE, Markup, html};
 
 use crate::{
     auth::User,
-    store::{Cell, Invite, Member, Message, Room},
+    store::{Cell, Invite, Item, Kind, Member, Message, Room},
 };
 
 pub const MESSAGE_MAX: usize = 280;
@@ -31,21 +31,6 @@ pub fn fmt_date(ms: i64) -> String {
 
 fn iso(ms: i64) -> String {
     jiff::Timestamp::from_millisecond(ms).map_or_else(|_| String::new(), |t| t.to_string())
-}
-
-/// Row letters A..Z, then AA, AB, ... and the 1-based seat number.
-pub fn seat_label((row, col): Cell) -> String {
-    let mut letters = Vec::new();
-    let mut n = row;
-    loop {
-        letters.push(char::from(b'A' + u8::try_from(n % 26).unwrap_or(0)));
-        n = n / 26 - 1;
-        if n < 0 {
-            break;
-        }
-    }
-    letters.reverse();
-    format!("{}{}", letters.into_iter().collect::<String>(), col + 1)
 }
 
 // ---------- Shell ----------
@@ -215,16 +200,35 @@ pub fn signup_page(v: &SignupView) -> Markup {
 
 // ---------- Seat grid ----------
 
-/// The room as a grid of cells, front at the top. `cell` renders each cell.
-fn room_grid(room: &Room, cell: impl Fn(Cell, &str) -> Markup) -> Markup {
+/// The room plan, top-down: furniture, then seats on top. `seat` renders each
+/// seat from its cell and label.
+fn room_grid(room: &Room, seat: impl Fn(Cell, &str) -> Markup) -> Markup {
+    let layout = &room.layout;
+    let mut items: Vec<&Item> = layout.items.iter().collect();
+    items.sort_by_key(|i| i.kind.layer());
+    // Rooms without a stage or screen say which way is the front.
+    let front = !items
+        .iter()
+        .any(|i| matches!(i.kind, Kind::Stage | Kind::Screen));
     html! {
         div.room {
-            div.room-front { "Front" }
+            @if front { div.room-front { "Front" } }
             div.seat-scroll {
-                div.seat-grid style=(format!("--cols:{};--rows:{}", room.cols, room.rows)) {
-                    @for row in 0..room.rows {
-                        @for col in 0..room.cols {
-                            (cell((row, col), &seat_label((row, col))))
+                div.seat-grid style=(format!("--cols:{};--rows:{}", layout.width, layout.height)) {
+                    @for item in items {
+                        @let area = format!(
+                            "grid-area:{}/{}/span {}/span {}",
+                            item.y + 1, item.x + 1, item.h, item.w
+                        );
+                        @if item.kind == Kind::Seat {
+                            div.slot style=(area) { (seat(item.cell(), &item.seat_label())) }
+                        } @else {
+                            div class=(format!("fx fx-{}", item.kind.as_str())) style=(area)
+                                title=[(!item.label.is_empty()).then_some(&item.label)]
+                                aria-hidden="true"
+                            {
+                                @if !item.label.is_empty() { span.fx-label { (item.label) } }
+                            }
                         }
                     }
                 }
@@ -294,7 +298,7 @@ pub fn seat_plan(user: &User, rooms: &[Room], selected: Option<i64>, version: u6
             }
             div.seat-status {
                 @if let Some((r, cell)) = mine {
-                    span { "You sit at " strong { (r.name) " / " (seat_label(cell)) } }
+                    span { "You sit at " strong { (r.name) " / " (r.label_of(cell)) } }
                     button.btn.btn-sm.btn-secondary type="button"
                         hx-post=(format!("/seats/leave?{room_query}"))
                         hx-target="#seat-plan" hx-swap="outerHTML"
@@ -329,9 +333,6 @@ pub fn seat_plan(user: &User, rooms: &[Room], selected: Option<i64>, version: u6
 }
 
 fn user_cell(user: &User, room: &Room, cell: Cell, label: &str) -> Markup {
-    if room.gaps.contains(&cell) {
-        return html! { div.seat.seat-aisle aria-hidden="true" {} };
-    }
     let room_query = format!("room={}", room.id);
     match room.seats.get(&cell) {
         Some(o) if o.user_id == user.id => html! {
@@ -431,7 +432,7 @@ pub fn board_page(view: &BoardView) -> Markup {
 }
 
 pub fn board_live(v: &BoardView) -> Markup {
-    let total: i64 = v.rooms.iter().map(Room::seat_count).sum();
+    let total: usize = v.rooms.iter().map(Room::seat_count).sum();
     let seated: usize = v.rooms.iter().map(Room::seated).sum();
     html! {
         div.beamer id="board" hx-get=(v.poll) hx-trigger=(POLL) hx-swap="outerHTML" {
@@ -477,9 +478,6 @@ pub fn board_live(v: &BoardView) -> Markup {
 }
 
 fn board_cell(room: &Room, cell: Cell, label: &str) -> Markup {
-    if room.gaps.contains(&cell) {
-        return html! { div.seat.seat-aisle aria-hidden="true" {} };
-    }
     if let Some(o) = room.seats.get(&cell) {
         html! { div.seat.seat-taken title=(o.name) { (seat_inner(label, Some(&o.name))) } }
     } else {
@@ -500,7 +498,7 @@ pub fn admin_page(
     let content = html! {
         div.admin-page {
             h1 { "Admin" }
-            (admin_rooms(rooms, version, None))
+            (admin_rooms(rooms, version))
             (admin_invites(invites, base_url, None))
             (admin_people(members, admin, version))
             section.card.panel {
@@ -518,97 +516,149 @@ pub fn admin_page(
     layout("Admin", Some(admin), Nav::Admin, &content)
 }
 
-pub fn admin_rooms(rooms: &[Room], version: u64, notice: Option<&str>) -> Markup {
+pub fn admin_rooms(rooms: &[Room], version: u64) -> Markup {
     html! {
-        section.stack id="admin-rooms" {
+        section.vstack id="admin-rooms" {
             h2 { "Rooms" }
             p.muted {
-                "Click a seat to turn it into a gap (aisle, table, pillar). Click a gap to make it a seat again. "
-                "Click a taken seat to remove that person."
+                "Lay out each room in the planner: drag in seats, tables, a stage, walls and doors. "
+                "People keep their seat when you move it."
             }
-            @if let Some(notice) = notice { div.alert.alert-info role="status" { (notice) } }
-            @if rooms.is_empty() { p.muted { "No rooms yet. Create the first one below." } }
-            @for room in rooms { (admin_room_card(room, version)) }
-            form.card.panel hx-post="/admin/rooms" hx-target="#admin-rooms" hx-swap="outerHTML" {
+            (admin_room_list(rooms, version))
+            form.card.panel method="post" action="/admin/rooms" {
                 h3 { "New room" }
-                (room_fields("", 6, 10, "Create room"))
+                div.form-row.form-row-new {
+                    (field("Name", &html! { input.input.w-full name="name" maxlength="60" required placeholder="Main hall"; }, None))
+                    (field("Start from", &html! {
+                        select.select.w-full name="template" {
+                            option value="rows" { "Rows of seats" }
+                            option value="tables" { "Tables (LAN party)" }
+                            option value="empty" { "Empty room" }
+                        }
+                    }, None))
+                    button.btn.btn-primary type="submit" { "Create and open planner" }
+                }
             }
         }
     }
 }
 
-fn room_fields(name: &str, rows: i64, cols: i64, submit: &str) -> Markup {
+/// The rooms with a small preview each. Polls, so it shows who sits where.
+pub fn admin_room_list(rooms: &[Room], version: u64) -> Markup {
     html! {
-        div.form-row {
-            (field("Name", &html! { input.input.w-full name="name" value=(name) maxlength="60" required placeholder="Main hall"; }, None))
-            (field("Rows", &html! { input.input.w-full type="number" name="rows" value=(rows) min="1" max="30" required; }, None))
-            (field("Seats per row", &html! { input.input.w-full type="number" name="cols" value=(cols) min="1" max="30" required; }, None))
-            button.btn.btn-primary type="submit" { (submit) }
-        }
-    }
-}
-
-fn admin_room_card(room: &Room, version: u64) -> Markup {
-    html! {
-        section.card.panel {
-            div.panel-head {
-                h3.room-title { (room.name) }
-                button.btn.btn-sm.btn-error type="button"
-                    hx-post=(format!("/admin/rooms/{}/delete", room.id))
-                    hx-target="#admin-rooms" hx-swap="outerHTML"
-                    hx-confirm=(format!("Delete \"{}\"? Everyone sitting there loses their seat.", room.name))
-                { "Delete room" }
-            }
-            form hx-post=(format!("/admin/rooms/{}", room.id)) hx-target="#admin-rooms" hx-swap="outerHTML" {
-                (room_fields(&room.name, room.rows, room.cols, "Save"))
-            }
-            (admin_room_grid(room, version))
-        }
-    }
-}
-
-pub fn admin_room_grid(room: &Room, version: u64) -> Markup {
-    html! {
-        div.stack id=(format!("room-grid-{}", room.id))
-            hx-get=(format!("/admin/rooms/{}/grid?v={version}", room.id))
+        div.room-list id="room-list"
+            hx-get=(format!("/admin/rooms/list?v={version}"))
             hx-trigger=(POLL) hx-swap="outerHTML"
         {
-            div { span.badge.badge-secondary { (room.seated()) "/" (room.seat_count()) " seated" } }
-            (room_grid(room, |cell, label| admin_cell(room, cell, label)))
+            @if rooms.is_empty() { p.muted { "No rooms yet. Create the first one below." } }
+            @for room in rooms {
+                section.card.panel.room-card {
+                    div.panel-head {
+                        h3.room-title { (room.name) }
+                        span.badge.badge-secondary { (room.seated()) "/" (room.seat_count()) " seated" }
+                    }
+                    a.room-preview href=(format!("/admin/rooms/{}/plan", room.id)) aria-label=(format!("Open {} in the planner", room.name)) {
+                        (room_grid(room, |cell, label| board_cell(room, cell, label)))
+                    }
+                    div.row {
+                        a.btn.btn-sm.btn-primary href=(format!("/admin/rooms/{}/plan", room.id)) { "Open planner" }
+                        button.btn.btn-sm.btn-error type="button"
+                            hx-post=(format!("/admin/rooms/{}/delete", room.id))
+                            hx-target="#room-list" hx-swap="outerHTML"
+                            hx-confirm=(format!("Delete \"{}\"? Everyone sitting there loses their seat.", room.name))
+                        { "Delete" }
+                    }
+                }
+            }
         }
     }
 }
 
-fn admin_cell(room: &Room, cell: Cell, label: &str) -> Markup {
-    let target = format!("#room-grid-{}", room.id);
-    let base = format!("/admin/rooms/{}/seats/{}/{}", room.id, cell.0, cell.1);
-    if room.gaps.contains(&cell) {
-        return html! {
-            button.seat.seat-aisle type="button"
-                title=(format!("{label}: gap. Click to make it a seat."))
-                aria-label=(format!("{label}, gap. Make it a seat"))
-                hx-post=(format!("{base}/toggle")) hx-target=(target) hx-swap="outerHTML"
-            {}
-        };
-    }
-    if let Some(o) = room.seats.get(&cell) {
-        html! {
-            button.seat.seat-taken.seat-kick type="button"
-                title=(format!("{label}: {}. Click to remove them from this seat.", o.name))
-                aria-label=(format!("{label}, {}. Remove from seat", o.name))
-                hx-post=(format!("{base}/clear")) hx-target=(target) hx-swap="outerHTML"
-                hx-confirm=(format!("Remove {} from {label}?", o.name))
-            { (seat_inner(label, Some(&o.name))) }
+// ---------- Planner ----------
+
+/// Palette entries: kind, name, default size.
+const PALETTE: &[(Kind, &str, i64, i64)] = &[
+    (Kind::Seat, "Seat", 1, 1),
+    (Kind::Table, "Table", 3, 1),
+    (Kind::Round, "Round table", 2, 2),
+    (Kind::Stage, "Stage", 6, 2),
+    (Kind::Screen, "Screen", 5, 1),
+    (Kind::Wall, "Wall", 4, 1),
+    (Kind::Door, "Door", 1, 2),
+    (Kind::Window, "Window", 3, 1),
+    (Kind::Pillar, "Pillar", 1, 1),
+    (Kind::Plant, "Plant", 1, 1),
+    (Kind::Zone, "Zone", 4, 3),
+    (Kind::Text, "Text", 3, 1),
+];
+
+/// The room planner. `data` is the JSON the script starts from; the script
+/// (`/static/planner.js`) builds the canvas and inspector.
+pub fn planner_page(admin: &User, room: &Room, data: &str) -> Markup {
+    let content = html! {
+        div.planner id="planner" data-plan=(data) data-room=(room.id) {
+            header.planner-bar {
+                a.btn.btn-sm href="/admin" title="Back to admin" { "< Admin" }
+                label.planner-name {
+                    span.sr-only { "Room name" }
+                    input.input.input-sm id="pl-name" maxlength="60" required value=(room.name) aria-label="Room name";
+                }
+                div.planner-group aria-label="Room size" {
+                    label.planner-num { span { "W" } input.input.input-sm id="pl-width" type="number" min="1" max=(crate::store::MAX_GRID) aria-label="Width in cells"; }
+                    span.muted { "x" }
+                    label.planner-num { span { "H" } input.input.input-sm id="pl-height" type="number" min="1" max=(crate::store::MAX_GRID) aria-label="Depth in cells"; }
+                    button.btn.btn-sm type="button" id="pl-fit-room" title="Shrink the room to what is on it" { "Trim" }
+                }
+                div.planner-group {
+                    button.btn.btn-sm type="button" id="pl-undo" title="Undo (Ctrl+Z)" { "Undo" }
+                    button.btn.btn-sm type="button" id="pl-redo" title="Redo (Ctrl+Shift+Z)" { "Redo" }
+                }
+                div.planner-group {
+                    button.btn.btn-sm type="button" id="pl-zoom-out" title="Zoom out (-)" { "-" }
+                    button.btn.btn-sm type="button" id="pl-zoom-fit" title="Fit to screen (0)" { span id="pl-zoom" { "100%" } }
+                    button.btn.btn-sm type="button" id="pl-zoom-in" title="Zoom in (+)" { "+" }
+                }
+                div.planner-save {
+                    span.planner-status id="pl-status" aria-live="polite" {}
+                    button.btn.btn-sm.btn-primary type="button" id="pl-save" title="Save (Ctrl+S)" { "Save" }
+                }
+            }
+            div.planner-body {
+                aside.planner-side.planner-palette aria-label="Tools and things to place" {
+                    h3 { "Tools" }
+                    div.tool-list role="radiogroup" aria-label="Tool" {
+                        button.tool type="button" data-tool="select" title="Select and move (V)" { span.tool-key { "V" } "Select" }
+                        button.tool type="button" data-tool="fill" title="Drag to fill an area with seats, Alt-drag to clear seats (S)" { span.tool-key { "S" } "Seat brush" }
+                        button.tool type="button" data-tool="pan" title="Move the view (H, or hold Space)" { span.tool-key { "H" } "Pan" }
+                    }
+                    h3 { "Place" }
+                    p.field-hint { "Drag onto the plan, or click and then click the plan." }
+                    div.palette-list {
+                        @for (kind, name, w, h) in PALETTE {
+                            button.palette-item type="button" data-kind=(kind.as_str()) data-w=(w) data-h=(h) title=(format!("{name} ({w}x{h})")) {
+                                span class=(format!("palette-swatch fx fx-{}", kind.as_str())) {}
+                                (name)
+                            }
+                        }
+                    }
+                }
+                div.planner-stage {
+                    div.planner-scroll id="pl-scroll" tabindex="0" aria-label="Room plan" {
+                        div.planner-canvas id="pl-canvas" {}
+                    }
+                    div.planner-hint id="pl-hint" {}
+                }
+                aside.planner-side.planner-inspector id="pl-inspector" aria-label="Selection" {}
+            }
         }
-    } else {
-        html! {
-            button.seat.seat-free type="button"
-                title=(format!("{label}: seat. Click to turn it into a gap."))
-                aria-label=(format!("{label}, seat. Turn into a gap"))
-                hx-post=(format!("{base}/toggle")) hx-target=(target) hx-swap="outerHTML"
-            { (seat_inner(label, None)) }
-        }
-    }
+        script src="/static/planner.js" defer {}
+    };
+    layout(
+        &format!("Plan {}", room.name),
+        Some(admin),
+        Nav::Admin,
+        &content,
+    )
 }
 
 pub fn invite_url(base_url: &str, code: &str) -> String {
@@ -632,7 +682,7 @@ pub fn admin_invites(invites: &[Invite], base_url: &str, fresh: Option<&str>) ->
                     }
                 }
             }
-            div.stack {
+            div.vstack {
                 @for inv in invites { (invite_row(inv, base_url)) }
                 @if invites.is_empty() { p.muted { "No invites yet." } }
             }
@@ -691,8 +741,8 @@ pub fn admin_people(members: &[Member], admin: &User, version: u64) -> Markup {
                                     div.field-hint { "@" (m.username) }
                                 }
                                 td {
-                                    @if let Some((_, room_name, cell)) = &m.seat {
-                                        (room_name) " / " (seat_label(*cell))
+                                    @if let Some((room_name, label)) = &m.seat {
+                                        (room_name) " / " (label)
                                     } @else { "-" }
                                 }
                                 td { (fmt_date(m.created_at)) }

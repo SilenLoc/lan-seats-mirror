@@ -30,7 +30,7 @@ async fn up() -> impl Responder {
     HttpResponse::Ok().finish()
 }
 
-// Inline styles are allowed only for the grid size of a room (`--cols`, `--rows`);
+// Inline styles are allowed only for room plans (grid size and where things sit);
 // scripts must come from this server.
 const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; \
     script-src 'self'; \
@@ -56,6 +56,11 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
         web::FormConfig::default()
             .limit(16 * 1024)
             .error_handler(|err, _| AppError::bad_request(format!("Invalid form: {err}")).into()),
+    )
+    .app_data(
+        web::JsonConfig::default()
+            .limit(512 * 1024)
+            .error_handler(|err, _| AppError::bad_request(format!("Invalid data: {err}")).into()),
     )
     .app_data(
         web::QueryConfig::default()
