@@ -425,7 +425,10 @@ pub fn board_page(view: &BoardView) -> Markup {
     html! {
         (DOCTYPE)
         html lang="en" data-theme="pixel-art" {
-            head { (head("Beamer")) }
+            head {
+                (head("Beamer"))
+                script src="/static/beamer.js" defer {}
+            }
             body.beamer-body { (board_live(view)) }
         }
     }
@@ -454,8 +457,15 @@ pub fn board_live(v: &BoardView) -> Markup {
                             }
                         }
                     }
+                    @if v.room.is_some() {
+                        div.zoom-ctl role="group" aria-label="Zoom" {
+                            button.btn.btn-xs type="button" data-zoom="out" title="Zoom out (-)" aria-label="Zoom out" { "-" }
+                            button.btn.btn-xs.zoom-level type="button" data-zoom="fit" title="Fit the room (0)" aria-label="Fit the room" { "100%" }
+                            button.btn.btn-xs type="button" data-zoom="in" title="Zoom in (+)" aria-label="Zoom in" { "+" }
+                        }
+                    }
                 }
-                div.beamer-room-area {
+                div.beamer-room-area data-room=[v.room.map(|r| r.id)] {
                     @if let Some(room) = v.room {
                         (room_grid(room, |cell, label| board_cell(room, cell, label)))
                     } @else {
@@ -463,6 +473,8 @@ pub fn board_live(v: &BoardView) -> Markup {
                     }
                 }
             }
+            div.beamer-split role="separator" tabindex="0" aria-orientation="vertical"
+                aria-label="Resize the seat plan and messages" title="Drag to resize. Double-click to reset." {}
             section.card.beamer-msgs {
                 h2 { "Messages" }
                 ol.msg-list {

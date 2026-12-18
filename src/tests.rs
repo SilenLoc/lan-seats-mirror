@@ -118,6 +118,7 @@ async fn pages_and_assets_are_served() {
         "/signup",
         "/static/h.js",
         "/static/planner.js",
+        "/static/beamer.js",
         "/static/app.css",
     ] {
         let r = send!(app, Method::GET, uri, None);

@@ -773,20 +773,50 @@ button.seat-kick:hover {
 
 .beamer-body { overflow: hidden; }
 
+/* --beamer-room / --beamer-msgs are set on <body> by beamer.js when the divider
+   is dragged, so they survive the poll swapping #board. */
 .beamer {
   height: 100vh;
   overflow: hidden;
   display: grid;
-  grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, var(--beamer-room, 1.75fr)) 20px minmax(0, var(--beamer-msgs, 1fr));
   grid-template-rows: auto minmax(0, 1fr) auto;
   grid-template-areas:
-    "head head"
-    "room msgs"
-    "foot foot";
-  gap: 20px;
+    "head head head"
+    "room split msgs"
+    "foot foot foot";
+  gap: 20px 0;
   padding: 20px 24px;
   font-size: 20px;
 }
+
+/* The divider between seat plan and messages. */
+.beamer-split {
+  grid-area: split;
+  position: relative;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+
+.beamer-split::after {
+  content: "";
+  position: absolute;
+  inset: 30% 7px;
+  background: var(--color-base-300);
+  border: 2px solid var(--pixel-shadow);
+  opacity: 0;
+  transition: opacity 120ms steps(2);
+}
+
+.beamer-split:hover::after,
+.beamer-split:focus-visible::after,
+.beamer-split.dragging::after { opacity: 1; }
+.beamer-split.dragging::after,
+.beamer-split:focus-visible::after { background: var(--color-primary); }
+
+.beamer-resizing,
+.beamer-resizing * { cursor: col-resize !important; user-select: none; }
 
 .beamer-head { grid-area: head; display: flex; align-items: center; gap: 20px; }
 .beamer-head h1 { margin-right: auto; color: var(--color-primary); font-size: 32px; }
@@ -819,26 +849,43 @@ button.seat-kick:hover {
 .beamer-room-area { flex: 1; min-height: 0; display: flex; }
 .beamer-room-area .room { flex: 1; min-height: 0; }
 
-/* Fit the whole grid into the space left, keeping seats square. */
+/* Fit the whole grid into the space left, keeping seats square. --zoom (set by
+   beamer.js) scales it up from there; the overflow is panned by dragging. */
 .beamer .seat-scroll {
   flex: 1;
   min-height: 0;
   overflow: hidden;
   container-type: size;
   display: grid;
-  place-items: center;
+  touch-action: none;
 }
 
+.beamer .zoomed .seat-scroll { cursor: grab; }
+.beamer .zoomed .seat-scroll.panning { cursor: grabbing; }
+
 .beamer .seat-grid {
-  width: min(100cqw, 100cqh * var(--cols) / var(--rows));
+  /* Auto margins centre the grid while it fits and pin it to the start once it
+     overflows, so every part can be scrolled to. */
+  margin: auto;
+  width: calc(min(100cqw, 100cqh * var(--cols) / var(--rows)) * var(--zoom, 1));
   aspect-ratio: var(--cols) / var(--rows);
   grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
   grid-template-rows: repeat(var(--rows), minmax(0, 1fr));
-  gap: clamp(3px, 0.8cqmin, 10px);
+  gap: calc(clamp(3px, 0.8cqmin, 10px) * var(--zoom, 1));
 }
 
 .beamer .seat { aspect-ratio: auto; }
 .beamer .seat-free .seat-label { opacity: 0.5; }
+/* Let names grow with the zoom instead of stopping at the normal cap. */
+.beamer .seat-label { font-size: clamp(9px, 20cqw, calc(18px * var(--zoom, 1))); }
+.beamer .seat-name { font-size: clamp(10px, 22cqw, calc(28px * var(--zoom, 1))); }
+.beamer .fx-label { font-size: clamp(8px, min(45cqh, 14cqw), calc(18px * var(--zoom, 1))); }
+.beamer .fx-zone .fx-label { font-size: clamp(8px, min(20cqh, 8cqw), calc(16px * var(--zoom, 1))); }
+.beamer .fx-text .fx-label { font-size: clamp(9px, min(55cqh, 16cqw), calc(22px * var(--zoom, 1))); }
+
+.zoom-ctl { display: flex; gap: 4px; }
+.zoom-ctl .btn { font-size: 14px; min-width: 2.2em; }
+.zoom-ctl .zoom-level { min-width: 4.5em; }
 
 .beamer-empty { margin: auto; text-align: center; }
 
@@ -884,12 +931,23 @@ button.seat-kick:hover {
     height: auto;
     overflow: visible;
     grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: "head" "room" "msgs" "foot";
+    grid-template-rows: none;
+    grid-template-areas: "head" "room" "split" "msgs" "foot";
+    gap: 0;
     padding: 16px;
   }
 
+  .beamer > * + * { margin-top: 16px; }
+  .beamer > .beamer-split,
+  .beamer > .beamer-split + * { margin-top: 0; }
+
   .beamer-head { flex-wrap: wrap; }
-  .beamer-room { height: 70vh; }
+  /* Stacked: the divider sets the seat plan's height instead. */
+  .beamer-room { height: var(--beamer-room-h, 70vh); }
+  .beamer-split { height: 16px; cursor: row-resize; }
+  .beamer-split::after { inset: 5px 30%; }
+  .beamer-resizing,
+  .beamer-resizing * { cursor: row-resize !important; }
 }
 
 @media (prefers-reduced-motion: reduce) {

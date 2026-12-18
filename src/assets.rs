@@ -15,6 +15,11 @@ const ASSETS: &[(&str, &str, &str)] = &[
         include_str!("web/planner.js"),
     ),
     (
+        "beamer.js",
+        "text/javascript; charset=utf-8",
+        include_str!("web/beamer.js"),
+    ),
+    (
         "app.css",
         "text/css; charset=utf-8",
         include_str!("web/app.css"),
