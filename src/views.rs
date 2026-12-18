@@ -2,7 +2,7 @@
 //! themselves with htmx (`every 2s`); the server answers 204 when nothing changed,
 //! which htmx does not swap.
 
-use maud::{DOCTYPE, Markup, html};
+use maud::{DOCTYPE, Markup, PreEscaped, html};
 
 use crate::{
     auth::User,
@@ -35,6 +35,20 @@ fn iso(ms: i64) -> String {
 
 // ---------- Shell ----------
 
+/// The logo mark from `web/logo.svg`: the screen, its cable and the gamepad,
+/// drawn in `currentColor` so it follows the text colour.
+fn mark(class: &str) -> Markup {
+    html! {
+        svg class=(class) xmlns="http://www.w3.org/2000/svg" viewBox="150 77 89 124" aria-hidden="true" {
+            (PreEscaped(r#"<g fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M181 139.5H160a6 6 0 0 1-6-6V87a6 6 0 0 1 6-6h69a6 6 0 0 1 6 6v46.5a6 6 0 0 1-6 6h-22c-7 0-11 3-13 8.5c-2 5-3 9.5-1.5 13c1.5 2.5 5 1 9-1.5c5-3 10-5 16-5c8 0 12 9 13 22c1 12-1 19.5-5 19.5c-5 0-9-7-15-10c-9-3.5-31-3.5-40 0c-6 3-10 10-15 10c-4 0-6-7.5-5-19.5c1-12 6-21.5 15-22c5-.3 9 .5 12 1.5"/><path stroke-width="3.6" stroke-linecap="butt" d="M173 169.5v12M167 175.5h12"/></g><g fill="currentColor"><circle cx="215" cy="169.5" r="3"/><circle cx="215" cy="181" r="3"/><circle cx="209.3" cy="175.3" r="3"/><circle cx="220.7" cy="175.3" r="3"/></g>"#))
+        }
+    }
+}
+
+fn auth_logo() -> Markup {
+    html! { img.auth-logo src="/static/logo.svg" alt="HomeLAN" width="200" height="200"; }
+}
+
 fn head(title: &str) -> Markup {
     html! {
         meta charset="utf-8";
@@ -42,7 +56,7 @@ fn head(title: &str) -> Markup {
         title { (title) " · Seats" }
         link rel="icon" type="image/svg+xml" href="/static/favicon.svg";
         link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/daisyui@5.8.3/daisyui.css";
-        link rel="stylesheet" href="/static/pixel-art.css";
+        link rel="stylesheet" href="/static/homelan.css";
         link rel="stylesheet" href="/static/app.css";
         meta name="htmx-config" content=r#"{"noSwap":[204,304]}"#;
         script src="/static/h.js" {}
@@ -59,11 +73,11 @@ pub enum Nav {
 pub fn layout(title: &str, user: Option<&User>, nav: Nav, content: &Markup) -> Markup {
     html! {
         (DOCTYPE)
-        html lang="en" data-theme="pixel-art" {
+        html lang="en" data-theme="homelan" {
             head { (head(title)) }
             body {
                 header.topbar {
-                    a.brand href="/" { "SEATS" }
+                    a.brand href="/" { (mark("mark")) "SEATS" }
                     @if let Some(user) = user {
                         nav.nav aria-label="Main" {
                             a.btn.btn-sm.btn-primary[nav == Nav::Board] href="/" { "Board" }
@@ -115,6 +129,7 @@ fn field(label: &str, input: &Markup, hint: Option<&str>) -> Markup {
 pub fn login_page(error: Option<&str>, username: &str) -> Markup {
     let content = html! {
         div.auth-wrap {
+            (auth_logo())
             form.card.panel.auth-card method="post" action="/login" {
                 h1 { "Log in" }
                 @if let Some(error) = error { div.alert.alert-error role="alert" { (error) } }
@@ -145,6 +160,7 @@ pub fn signup_page(v: &SignupView) -> Markup {
     let content = if !v.first && !v.invite_ok {
         html! {
             div.auth-wrap {
+                (auth_logo())
                 form.card.panel.auth-card method="get" action="/signup" {
                     h1 { "Join" }
                     div.alert.alert-warning role="alert" {
@@ -165,6 +181,7 @@ pub fn signup_page(v: &SignupView) -> Markup {
     } else {
         html! {
             div.auth-wrap {
+                (auth_logo())
                 form.card.panel.auth-card method="post" action="/signup" {
                     h1 { @if v.first { "Set up" } @else { "Join" } }
                     p.muted {
@@ -424,7 +441,7 @@ pub struct BoardView<'a> {
 pub fn board_page(view: &BoardView) -> Markup {
     html! {
         (DOCTYPE)
-        html lang="en" data-theme="pixel-art" {
+        html lang="en" data-theme="homelan" {
             head {
                 (head("Beamer"))
                 script src="/static/beamer.js" defer {}
@@ -440,7 +457,10 @@ pub fn board_live(v: &BoardView) -> Markup {
     html! {
         div.beamer id="board" hx-get=(v.poll) hx-trigger=(POLL) hx-swap="outerHTML" {
             header.beamer-head {
-                h1 { "Seats" }
+                div.beamer-brand {
+                    (mark("mark mark-lg"))
+                    h1 { "Seats" }
+                }
                 span.badge.badge-secondary { (seated) "/" (total) " seated" }
                 span.beamer-clock { (v.clock) }
             }

@@ -25,10 +25,11 @@ const ASSETS: &[(&str, &str, &str)] = &[
         include_str!("web/app.css"),
     ),
     (
-        "pixel-art.css",
+        "homelan.css",
         "text/css; charset=utf-8",
-        include_str!("web/pixel-art.css"),
+        include_str!("web/homelan.css"),
     ),
+    ("logo.svg", "image/svg+xml", include_str!("web/logo.svg")),
     (
         "favicon.svg",
         "image/svg+xml",
