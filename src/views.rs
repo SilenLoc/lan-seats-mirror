@@ -1,0 +1,721 @@
+//! HTML, rendered with maud. Fragments that change while a page is open poll
+//! themselves with htmx (`every 2s`); the server answers 204 when nothing changed,
+//! which htmx does not swap.
+
+use maud::{DOCTYPE, Markup, html};
+
+use crate::{
+    auth::User,
+    store::{Cell, Invite, Member, Message, Room},
+};
+
+pub const MESSAGE_MAX: usize = 280;
+const POLL: &str = "every 2s";
+
+// ---------- Formatting ----------
+
+fn zoned(ms: i64) -> Option<jiff::ZonedDateTime> {
+    jiff::Timestamp::from_millisecond(ms)
+        .ok()
+        .map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::system()))
+}
+
+/// Local time of day, in the server's `TZ`.
+pub fn fmt_time(ms: i64) -> String {
+    zoned(ms).map_or_else(String::new, |z| z.strftime("%H:%M").to_string())
+}
+
+pub fn fmt_date(ms: i64) -> String {
+    zoned(ms).map_or_else(String::new, |z| z.strftime("%-d %b, %H:%M").to_string())
+}
+
+fn iso(ms: i64) -> String {
+    jiff::Timestamp::from_millisecond(ms).map_or_else(|_| String::new(), |t| t.to_string())
+}
+
+/// Row letters A..Z, then AA, AB, ... and the 1-based seat number.
+pub fn seat_label((row, col): Cell) -> String {
+    let mut letters = Vec::new();
+    let mut n = row;
+    loop {
+        letters.push(char::from(b'A' + u8::try_from(n % 26).unwrap_or(0)));
+        n = n / 26 - 1;
+        if n < 0 {
+            break;
+        }
+    }
+    letters.reverse();
+    format!("{}{}", letters.into_iter().collect::<String>(), col + 1)
+}
+
+// ---------- Shell ----------
+
+fn head(title: &str) -> Markup {
+    html! {
+        meta charset="utf-8";
+        meta name="viewport" content="width=device-width, initial-scale=1";
+        title { (title) " · Seats" }
+        link rel="icon" type="image/svg+xml" href="/static/favicon.svg";
+        link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/daisyui@5.8.3/daisyui.css";
+        link rel="stylesheet" href="/static/pixel-art.css";
+        link rel="stylesheet" href="/static/app.css";
+        meta name="htmx-config" content=r#"{"noSwap":[204,304]}"#;
+        script src="/static/h.js" {}
+    }
+}
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+pub enum Nav {
+    Board,
+    Admin,
+    None,
+}
+
+pub fn layout(title: &str, user: Option<&User>, nav: Nav, content: &Markup) -> Markup {
+    html! {
+        (DOCTYPE)
+        html lang="en" data-theme="pixel-art" {
+            head { (head(title)) }
+            body {
+                header.topbar {
+                    a.brand href="/" { "SEATS" }
+                    @if let Some(user) = user {
+                        nav.nav aria-label="Main" {
+                            a.btn.btn-sm.btn-primary[nav == Nav::Board] href="/" { "Board" }
+                            @if user.is_admin {
+                                a.btn.btn-sm.btn-primary[nav == Nav::Admin] href="/admin" { "Admin" }
+                            }
+                            a.btn.btn-sm href="/board" target="_blank" rel="noopener" { "Beamer" }
+                        }
+                        div.nav {
+                            span.user-chip title=(format!("@{}", user.username)) {
+                                (user.display_name)
+                                @if user.is_admin { span.badge.badge-accent.badge-sm { "Admin" } }
+                            }
+                            form method="post" action="/logout" {
+                                button.btn.btn-sm type="submit" { "Log out" }
+                            }
+                        }
+                    } @else {
+                        a.btn.btn-sm href="/board" target="_blank" rel="noopener" { "Beamer" }
+                    }
+                }
+                main.page { (content) }
+                div.toasts id="toasts" aria-live="polite" {}
+            }
+        }
+    }
+}
+
+pub fn toast(message: &str, error: bool) -> Markup {
+    html! {
+        div.alert.toast-item.alert-error[error].alert-info[!error] role=(if error { "alert" } else { "status" }) {
+            (message)
+        }
+    }
+}
+
+fn field(label: &str, input: &Markup, hint: Option<&str>) -> Markup {
+    html! {
+        label.field {
+            span.field-label { (label) }
+            (input)
+            @if let Some(hint) = hint { span.field-hint { (hint) } }
+        }
+    }
+}
+
+// ---------- Log in / sign up ----------
+
+pub fn login_page(error: Option<&str>, username: &str) -> Markup {
+    let content = html! {
+        div.auth-wrap {
+            form.card.panel.auth-card method="post" action="/login" {
+                h1 { "Log in" }
+                @if let Some(error) = error { div.alert.alert-error role="alert" { (error) } }
+                (field("Username", &html! {
+                    input.input.w-full name="username" value=(username) required autocomplete="username" autocapitalize="off" autofocus;
+                }, None))
+                (field("Password", &html! {
+                    input.input.w-full type="password" name="password" required autocomplete="current-password";
+                }, None))
+                button.btn.btn-primary.w-full type="submit" { "Log in" }
+                p.field-hint { "New here? Ask the admin for an invite link." }
+            }
+        }
+    };
+    layout("Log in", None, Nav::None, &content)
+}
+
+pub struct SignupView<'a> {
+    pub first: bool,
+    pub invite: &'a str,
+    pub invite_ok: bool,
+    pub error: Option<&'a str>,
+    pub display_name: &'a str,
+    pub username: &'a str,
+}
+
+pub fn signup_page(v: &SignupView) -> Markup {
+    let content = if !v.first && !v.invite_ok {
+        html! {
+            div.auth-wrap {
+                form.card.panel.auth-card method="get" action="/signup" {
+                    h1 { "Join" }
+                    div.alert.alert-warning role="alert" {
+                        @if v.invite.is_empty() {
+                            "You need an invite link from the admin to create an account."
+                        } @else {
+                            "This invite link is not valid or has already been used. Ask the admin for a new one."
+                        }
+                    }
+                    (field("Invite code", &html! {
+                        input.input.w-full name="invite" required autocomplete="off" spellcheck="false";
+                    }, Some("The code is the part after invite= in the link.")))
+                    button.btn.btn-primary.w-full type="submit" { "Continue" }
+                    p.field-hint { "Already have an account? " a.link href="/login" { "Log in" } }
+                }
+            }
+        }
+    } else {
+        html! {
+            div.auth-wrap {
+                form.card.panel.auth-card method="post" action="/signup" {
+                    h1 { @if v.first { "Set up" } @else { "Join" } }
+                    p.muted {
+                        @if v.first {
+                            "Nobody has signed up yet, so this account becomes the admin. Everyone else joins through invite links you create."
+                        } @else {
+                            "Create your account. Your display name is shown on the seat plan and the board."
+                        }
+                    }
+                    @if let Some(error) = v.error { div.alert.alert-error role="alert" { (error) } }
+                    input type="hidden" name="invite" value=(v.invite);
+                    (field("Display name", &html! {
+                        input.input.w-full name="display_name" value=(v.display_name) maxlength="40" required autocomplete="nickname" autofocus;
+                    }, None))
+                    (field("Username", &html! {
+                        input.input.w-full name="username" value=(v.username) minlength="3" maxlength="32" required autocomplete="username" autocapitalize="off";
+                    }, Some("For logging in: letters, digits, dot, dash and underscore.")))
+                    (field("Password", &html! {
+                        input.input.w-full type="password" name="password" minlength="8" required autocomplete="new-password";
+                    }, Some("At least 8 characters.")))
+                    button.btn.btn-primary.w-full type="submit" {
+                        @if v.first { "Create admin account" } @else { "Create account" }
+                    }
+                    @if !v.first {
+                        p.field-hint { "Already have an account? " a.link href="/login" { "Log in" } }
+                    }
+                }
+            }
+        }
+    };
+    layout("Sign up", None, Nav::None, &content)
+}
+
+// ---------- Seat grid ----------
+
+/// The room as a grid of cells, front at the top. `cell` renders each cell.
+fn room_grid(room: &Room, cell: impl Fn(Cell, &str) -> Markup) -> Markup {
+    html! {
+        div.room {
+            div.room-front { "Front" }
+            div.seat-scroll {
+                div.seat-grid style=(format!("--cols:{};--rows:{}", room.cols, room.rows)) {
+                    @for row in 0..room.rows {
+                        @for col in 0..room.cols {
+                            (cell((row, col), &seat_label((row, col))))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn seat_inner(label: &str, name: Option<&str>) -> Markup {
+    html! {
+        span.seat-label { (label) }
+        @if let Some(name) = name { span.seat-name { (name) } }
+    }
+}
+
+fn legend() -> Markup {
+    html! {
+        div.legend {
+            span.legend-item { span.legend-swatch.seat-free {} "Free" }
+            span.legend-item { span.legend-swatch.seat-mine {} "You" }
+            span.legend-item { span.legend-swatch.seat-taken {} "Taken" }
+        }
+    }
+}
+
+// ---------- Home: seat plan and message board ----------
+
+pub fn home_page(
+    user: &User,
+    rooms: &[Room],
+    selected: Option<i64>,
+    messages: &[Message],
+    version: u64,
+) -> Markup {
+    let content = html! {
+        div.home-grid {
+            (seat_plan(user, rooms, selected, version))
+            (message_panel(user, messages, version, false))
+        }
+    };
+    layout("Board", Some(user), Nav::Board, &content)
+}
+
+/// The room to show: the one asked for, else the user's, else the first.
+fn pick_room(rooms: &[Room], selected: Option<i64>, user_id: i64) -> Option<&Room> {
+    selected
+        .and_then(|id| rooms.iter().find(|r| r.id == id))
+        .or_else(|| rooms.iter().find(|r| r.seat_of(user_id).is_some()))
+        .or_else(|| rooms.first())
+}
+
+pub fn seat_plan(user: &User, rooms: &[Room], selected: Option<i64>, version: u64) -> Markup {
+    let room = pick_room(rooms, selected, user.id);
+    let room_query = room.map_or(String::new(), |r| format!("room={}&", r.id));
+    let mine = rooms
+        .iter()
+        .find_map(|r| r.seat_of(user.id).map(|cell| (r, cell)));
+
+    html! {
+        section.card.panel id="seat-plan"
+            hx-get=(format!("/live/seats?{room_query}v={version}"))
+            hx-trigger=(POLL) hx-swap="outerHTML"
+        {
+            div.panel-head {
+                h2 { "Seat plan" }
+                (legend())
+            }
+            div.seat-status {
+                @if let Some((r, cell)) = mine {
+                    span { "You sit at " strong { (r.name) " / " (seat_label(cell)) } }
+                    button.btn.btn-sm.btn-secondary type="button"
+                        hx-post=(format!("/seats/leave?{room_query}"))
+                        hx-target="#seat-plan" hx-swap="outerHTML"
+                    { "Stand up" }
+                } @else if rooms.is_empty() {
+                    span {
+                        @if user.is_admin {
+                            "No rooms yet. Create one in " a.link href="/admin" { "Admin" } "."
+                        } @else {
+                            "No rooms yet. The admin has not set one up."
+                        }
+                    }
+                } @else {
+                    span { "Pick a free seat to sit down. Click your seat again to stand up." }
+                }
+            }
+            @if rooms.len() > 1 {
+                div.tabs.tabs-box.room-tabs role="tablist" {
+                    @for r in rooms {
+                        @let active = room.is_some_and(|room| room.id == r.id);
+                        a.tab.tab-active[active] role="tab" aria-selected=(active) href=(format!("/?room={}", r.id)) {
+                            (r.name) " (" (r.seated()) "/" (r.seat_count()) ")"
+                        }
+                    }
+                }
+            }
+            @if let Some(room) = room {
+                (room_grid(room, |cell, label| user_cell(user, room, cell, label)))
+            }
+        }
+    }
+}
+
+fn user_cell(user: &User, room: &Room, cell: Cell, label: &str) -> Markup {
+    if room.gaps.contains(&cell) {
+        return html! { div.seat.seat-aisle aria-hidden="true" {} };
+    }
+    let room_query = format!("room={}", room.id);
+    match room.seats.get(&cell) {
+        Some(o) if o.user_id == user.id => html! {
+            button.seat.seat-mine type="button"
+                title=(format!("{label}: your seat. Click to stand up."))
+                aria-label=(format!("{label}, your seat. Stand up"))
+                hx-post=(format!("/seats/leave?{room_query}"))
+                hx-target="#seat-plan" hx-swap="outerHTML"
+            { (seat_inner(label, Some("You"))) }
+        },
+        Some(o) => html! {
+            div.seat.seat-taken title=(format!("{label}: {}", o.name)) {
+                (seat_inner(label, Some(&o.name)))
+            }
+        },
+        None => html! {
+            button.seat.seat-free type="button"
+                title=(format!("{label}: free. Click to sit here."))
+                aria-label=(format!("{label}, free. Sit here"))
+                hx-post=(format!("/seats/{}/{}/{}/take", room.id, cell.0, cell.1))
+                hx-target="#seat-plan" hx-swap="outerHTML"
+            { (seat_inner(label, None)) }
+        },
+    }
+}
+
+pub fn message_panel(user: &User, messages: &[Message], version: u64, focus: bool) -> Markup {
+    html! {
+        section.card.panel id="message-panel" {
+            h2 { "Message board" }
+            form.composer hx-post="/messages" hx-target="#message-panel" hx-swap="outerHTML" {
+                input.input.w-full name="body" maxlength=(MESSAGE_MAX) required autocomplete="off"
+                    placeholder="Say something to the room..." aria-label="Message" autofocus[focus];
+                button.btn.btn-primary type="submit" { "Send" }
+            }
+            (message_list(user, messages, version))
+        }
+    }
+}
+
+pub fn message_list(user: &User, messages: &[Message], version: u64) -> Markup {
+    html! {
+        ol.msg-list id="messages"
+            hx-get=(format!("/live/messages?v={version}"))
+            hx-trigger=(POLL) hx-swap="outerHTML"
+        {
+            @for m in messages {
+                (message_item(m, user.id == m.user_id || user.is_admin, false))
+            }
+            @if messages.is_empty() { li.empty { "No messages yet. Say hi!" } }
+        }
+    }
+}
+
+fn message_item(m: &Message, can_delete: bool, is_new: bool) -> Markup {
+    html! {
+        li.msg.msg-new[is_new] {
+            div.msg-meta {
+                span.msg-name { (m.name) }
+                time.msg-time datetime=(iso(m.created_at)) { (fmt_time(m.created_at)) }
+                @if can_delete {
+                    button.msg-del type="button" title="Delete message" aria-label="Delete message"
+                        hx-post=(format!("/messages/{}/delete", m.id))
+                        hx-target="#messages" hx-swap="outerHTML"
+                        hx-confirm="Delete this message?"
+                    { "X" }
+                }
+            }
+            p.msg-body { (m.body) }
+        }
+    }
+}
+
+// ---------- Beamer ----------
+
+pub struct BoardView<'a> {
+    pub rooms: &'a [Room],
+    pub room: Option<&'a Room>,
+    pub messages: &'a [Message],
+    /// Messages newer than this id flash once.
+    pub seen: i64,
+    /// Poll URL for the next refresh.
+    pub poll: String,
+    pub clock: String,
+    pub host: &'a str,
+    pub rotating: bool,
+}
+
+pub fn board_page(view: &BoardView) -> Markup {
+    html! {
+        (DOCTYPE)
+        html lang="en" data-theme="pixel-art" {
+            head { (head("Beamer")) }
+            body.beamer-body { (board_live(view)) }
+        }
+    }
+}
+
+pub fn board_live(v: &BoardView) -> Markup {
+    let total: i64 = v.rooms.iter().map(Room::seat_count).sum();
+    let seated: usize = v.rooms.iter().map(Room::seated).sum();
+    html! {
+        div.beamer id="board" hx-get=(v.poll) hx-trigger=(POLL) hx-swap="outerHTML" {
+            header.beamer-head {
+                h1 { "Seats" }
+                span.badge.badge-secondary { (seated) "/" (total) " seated" }
+                span.beamer-clock { (v.clock) }
+            }
+            section.card.beamer-room {
+                div.panel-head {
+                    h2 { (v.room.map_or("No room yet", |r| r.name.as_str())) }
+                    @if let Some(room) = v.room {
+                        span.badge.badge-primary { (room.seated()) "/" (room.seat_count()) " seated" }
+                    }
+                    @if v.rotating {
+                        span.pager {
+                            @for r in v.rooms {
+                                span.pager-dot.active[v.room.is_some_and(|room| room.id == r.id)] title=(r.name) {}
+                            }
+                        }
+                    }
+                }
+                div.beamer-room-area {
+                    @if let Some(room) = v.room {
+                        (room_grid(room, |cell, label| board_cell(room, cell, label)))
+                    } @else {
+                        p.beamer-empty { "The seat plan appears here once the admin creates a room." }
+                    }
+                }
+            }
+            section.card.beamer-msgs {
+                h2 { "Messages" }
+                ol.msg-list {
+                    @for m in v.messages {
+                        (message_item(m, false, m.id > v.seen))
+                    }
+                    @if v.messages.is_empty() { li.empty { "No messages yet. Log in and say hi!" } }
+                }
+            }
+            footer.beamer-foot { "Log in, pick your seat and post at " strong { (v.host) } }
+        }
+    }
+}
+
+fn board_cell(room: &Room, cell: Cell, label: &str) -> Markup {
+    if room.gaps.contains(&cell) {
+        return html! { div.seat.seat-aisle aria-hidden="true" {} };
+    }
+    if let Some(o) = room.seats.get(&cell) {
+        html! { div.seat.seat-taken title=(o.name) { (seat_inner(label, Some(&o.name))) } }
+    } else {
+        html! { div.seat.seat-free { (seat_inner(label, None)) } }
+    }
+}
+
+// ---------- Admin ----------
+
+pub fn admin_page(
+    admin: &User,
+    rooms: &[Room],
+    invites: &[Invite],
+    members: &[Member],
+    version: u64,
+    base_url: &str,
+) -> Markup {
+    let content = html! {
+        div.admin-page {
+            h1 { "Admin" }
+            (admin_rooms(rooms, version, None))
+            (admin_invites(invites, base_url, None))
+            (admin_people(members, admin, version))
+            section.card.panel {
+                h2 { "Message board" }
+                p.muted { "You can delete single messages on the board. This removes all of them, also from the beamer." }
+                div {
+                    button.btn.btn-error type="button"
+                        hx-post="/admin/messages/clear" hx-target="#toasts" hx-swap="beforeend"
+                        hx-confirm="Delete every message on the board?"
+                    { "Clear all messages" }
+                }
+            }
+        }
+    };
+    layout("Admin", Some(admin), Nav::Admin, &content)
+}
+
+pub fn admin_rooms(rooms: &[Room], version: u64, notice: Option<&str>) -> Markup {
+    html! {
+        section.stack id="admin-rooms" {
+            h2 { "Rooms" }
+            p.muted {
+                "Click a seat to turn it into a gap (aisle, table, pillar). Click a gap to make it a seat again. "
+                "Click a taken seat to remove that person."
+            }
+            @if let Some(notice) = notice { div.alert.alert-info role="status" { (notice) } }
+            @if rooms.is_empty() { p.muted { "No rooms yet. Create the first one below." } }
+            @for room in rooms { (admin_room_card(room, version)) }
+            form.card.panel hx-post="/admin/rooms" hx-target="#admin-rooms" hx-swap="outerHTML" {
+                h3 { "New room" }
+                (room_fields("", 6, 10, "Create room"))
+            }
+        }
+    }
+}
+
+fn room_fields(name: &str, rows: i64, cols: i64, submit: &str) -> Markup {
+    html! {
+        div.form-row {
+            (field("Name", &html! { input.input.w-full name="name" value=(name) maxlength="60" required placeholder="Main hall"; }, None))
+            (field("Rows", &html! { input.input.w-full type="number" name="rows" value=(rows) min="1" max="30" required; }, None))
+            (field("Seats per row", &html! { input.input.w-full type="number" name="cols" value=(cols) min="1" max="30" required; }, None))
+            button.btn.btn-primary type="submit" { (submit) }
+        }
+    }
+}
+
+fn admin_room_card(room: &Room, version: u64) -> Markup {
+    html! {
+        section.card.panel {
+            div.panel-head {
+                h3.room-title { (room.name) }
+                button.btn.btn-sm.btn-error type="button"
+                    hx-post=(format!("/admin/rooms/{}/delete", room.id))
+                    hx-target="#admin-rooms" hx-swap="outerHTML"
+                    hx-confirm=(format!("Delete \"{}\"? Everyone sitting there loses their seat.", room.name))
+                { "Delete room" }
+            }
+            form hx-post=(format!("/admin/rooms/{}", room.id)) hx-target="#admin-rooms" hx-swap="outerHTML" {
+                (room_fields(&room.name, room.rows, room.cols, "Save"))
+            }
+            (admin_room_grid(room, version))
+        }
+    }
+}
+
+pub fn admin_room_grid(room: &Room, version: u64) -> Markup {
+    html! {
+        div.stack id=(format!("room-grid-{}", room.id))
+            hx-get=(format!("/admin/rooms/{}/grid?v={version}", room.id))
+            hx-trigger=(POLL) hx-swap="outerHTML"
+        {
+            div { span.badge.badge-secondary { (room.seated()) "/" (room.seat_count()) " seated" } }
+            (room_grid(room, |cell, label| admin_cell(room, cell, label)))
+        }
+    }
+}
+
+fn admin_cell(room: &Room, cell: Cell, label: &str) -> Markup {
+    let target = format!("#room-grid-{}", room.id);
+    let base = format!("/admin/rooms/{}/seats/{}/{}", room.id, cell.0, cell.1);
+    if room.gaps.contains(&cell) {
+        return html! {
+            button.seat.seat-aisle type="button"
+                title=(format!("{label}: gap. Click to make it a seat."))
+                aria-label=(format!("{label}, gap. Make it a seat"))
+                hx-post=(format!("{base}/toggle")) hx-target=(target) hx-swap="outerHTML"
+            {}
+        };
+    }
+    if let Some(o) = room.seats.get(&cell) {
+        html! {
+            button.seat.seat-taken.seat-kick type="button"
+                title=(format!("{label}: {}. Click to remove them from this seat.", o.name))
+                aria-label=(format!("{label}, {}. Remove from seat", o.name))
+                hx-post=(format!("{base}/clear")) hx-target=(target) hx-swap="outerHTML"
+                hx-confirm=(format!("Remove {} from {label}?", o.name))
+            { (seat_inner(label, Some(&o.name))) }
+        }
+    } else {
+        html! {
+            button.seat.seat-free type="button"
+                title=(format!("{label}: seat. Click to turn it into a gap."))
+                aria-label=(format!("{label}, seat. Turn into a gap"))
+                hx-post=(format!("{base}/toggle")) hx-target=(target) hx-swap="outerHTML"
+            { (seat_inner(label, None)) }
+        }
+    }
+}
+
+pub fn invite_url(base_url: &str, code: &str) -> String {
+    format!("{base_url}/signup?invite={code}")
+}
+
+pub fn admin_invites(invites: &[Invite], base_url: &str, fresh: Option<&str>) -> Markup {
+    html! {
+        section.card.panel id="admin-invites" {
+            h2 { "Invites" }
+            p.muted { "Each link signs up one person. Send it to them directly." }
+            form.form-row hx-post="/admin/invites" hx-target="#admin-invites" hx-swap="outerHTML" {
+                (field("Note", &html! { input.input.w-full name="note" maxlength="80" placeholder="Who is it for? (optional)"; }, None))
+                button.btn.btn-primary type="submit" { "Create invite" }
+            }
+            @if let Some(code) = fresh {
+                div.alert.alert-success role="status" {
+                    div {
+                        "New invite link, copy it and send it:"
+                        code.invite-url { (invite_url(base_url, code)) }
+                    }
+                }
+            }
+            div.stack {
+                @for inv in invites { (invite_row(inv, base_url)) }
+                @if invites.is_empty() { p.muted { "No invites yet." } }
+            }
+        }
+    }
+}
+
+fn invite_row(inv: &Invite, base_url: &str) -> Markup {
+    let delete = format!("/admin/invites/{}/delete", inv.code);
+    if let (Some(used_at), Some(used_by)) = (inv.used_at, &inv.used_by) {
+        return html! {
+            div.invite.invite-used {
+                span.badge.badge-neutral { "Used" }
+                span.invite-text {
+                    @if !inv.note.is_empty() { strong { (inv.note) ": " } }
+                    (used_by) " joined " (fmt_date(used_at))
+                }
+                button.btn.btn-sm type="button" hx-post=(delete) hx-target="#admin-invites" hx-swap="outerHTML" { "Remove" }
+            }
+        };
+    }
+    html! {
+        div.invite {
+            span.badge.badge-success { "Open" }
+            span.invite-text {
+                @if inv.note.is_empty() { "No note" } @else { strong { (inv.note) } }
+                " / created " (fmt_date(inv.created_at))
+            }
+            input.input.input-sm.invite-link readonly value=(invite_url(base_url, &inv.code)) aria-label="Invite link";
+            button.btn.btn-sm type="button"
+                hx-post=(delete) hx-target="#admin-invites" hx-swap="outerHTML"
+                hx-confirm="Revoke this invite? The link stops working."
+            { "Revoke" }
+        }
+    }
+}
+
+pub fn admin_people(members: &[Member], admin: &User, version: u64) -> Markup {
+    html! {
+        section.card.panel id="admin-people"
+            hx-get=(format!("/admin/people?v={version}"))
+            hx-trigger=(POLL) hx-swap="outerHTML"
+        {
+            h2 { "People" }
+            div.table-wrap {
+                table.table {
+                    thead { tr { th { "Name" } th { "Seat" } th { "Joined" } th {} } }
+                    tbody {
+                        @for m in members {
+                            tr {
+                                td {
+                                    div.user-name {
+                                        (m.display_name)
+                                        @if m.is_admin { span.badge.badge-accent.badge-sm { "Admin" } }
+                                    }
+                                    div.field-hint { "@" (m.username) }
+                                }
+                                td {
+                                    @if let Some((_, room_name, cell)) = &m.seat {
+                                        (room_name) " / " (seat_label(*cell))
+                                    } @else { "-" }
+                                }
+                                td { (fmt_date(m.created_at)) }
+                                td.actions {
+                                    @if m.seat.is_some() {
+                                        button.btn.btn-sm type="button"
+                                            hx-post=(format!("/admin/users/{}/free-seat", m.id))
+                                            hx-target="#admin-people" hx-swap="outerHTML"
+                                        { "Free seat" }
+                                    }
+                                    @if m.id != admin.id {
+                                        button.btn.btn-sm.btn-error type="button"
+                                            hx-post=(format!("/admin/users/{}/delete", m.id))
+                                            hx-target="#admin-people" hx-swap="outerHTML"
+                                            hx-confirm=(format!("Remove the account of {}? Their seat and messages are deleted too.", m.display_name))
+                                        { "Remove" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

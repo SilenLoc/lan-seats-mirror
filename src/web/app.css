@@ -1,0 +1,524 @@
+/* Layout and app components on top of the pixel-art theme. */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+[data-theme="pixel-art"] h1 { font-size: 24px; margin: 0; }
+[data-theme="pixel-art"] h2 { font-size: 16px; margin: 0; }
+[data-theme="pixel-art"] h3 { font-size: 13px; margin: 0; }
+
+.w-full { width: 100%; }
+
+.muted {
+  color: color-mix(in oklab, var(--color-base-content) 70%, transparent);
+  margin: 0;
+}
+
+.link {
+  color: var(--color-primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.between { justify-content: space-between; }
+.stack { display: grid; gap: 16px; }
+
+/* ---------- Frame ---------- */
+
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 16px;
+  padding: 12px 16px;
+  background: var(--color-base-100);
+  border-bottom: 3px solid var(--pixel-shadow);
+}
+
+.brand {
+  font-family: var(--font-pixel-display);
+  font-size: 16px;
+  color: var(--color-primary);
+  text-decoration: none;
+  margin-right: auto;
+}
+
+.nav { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+
+.user-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-pixel-label);
+  text-transform: uppercase;
+}
+
+.page {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 24px 16px 64px;
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px;
+  min-width: 0;
+}
+
+.panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.panel-head > :first-child { margin-right: auto; }
+
+/* ---------- Forms ---------- */
+
+.field { display: grid; gap: 6px; min-width: 0; }
+
+.field-label {
+  font-family: var(--font-pixel-label);
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.field-hint {
+  font-size: 14px;
+  color: color-mix(in oklab, var(--color-base-content) 65%, transparent);
+  margin: 0;
+}
+
+.hint-error { color: var(--color-error); }
+
+.form-row {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr)) auto;
+  align-items: end;
+}
+
+.form-row:has(> .field:only-of-type) { grid-template-columns: minmax(0, 1fr) auto; }
+
+@media (max-width: 640px) {
+  .form-row,
+  .form-row:has(> .field:only-of-type) { grid-template-columns: 1fr; }
+}
+
+.auth-wrap { display: grid; place-items: center; padding-top: 4vh; }
+.auth-card { width: 100%; max-width: 440px; }
+
+/* ---------- Home ---------- */
+
+.home-grid {
+  display: grid;
+  gap: 24px;
+  grid-template-columns: minmax(0, 3fr) minmax(300px, 2fr);
+  align-items: start;
+}
+
+@media (max-width: 900px) {
+  .home-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+.seat-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  background: var(--color-base-200);
+  border: 3px solid var(--pixel-shadow);
+}
+
+.room-tabs { flex-wrap: wrap; }
+
+.legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 14px; }
+.legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.legend-swatch { width: 14px; height: 14px; border: 2px solid var(--pixel-shadow); }
+
+/* ---------- Seat grid ---------- */
+
+.room { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+
+.room-front {
+  padding: 6px;
+  text-align: center;
+  font-family: var(--font-pixel-label);
+  font-size: 12px;
+  letter-spacing: 0.4em;
+  text-transform: uppercase;
+  background: var(--color-base-300);
+  border: 3px solid var(--pixel-shadow);
+}
+
+/* Room for the hard shadow, and sideways scrolling for wide rooms on phones. */
+.seat-scroll { overflow-x: auto; padding: 0 4px 6px 0; }
+
+.seat-grid {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(var(--cols), minmax(52px, 1fr));
+}
+
+.seat {
+  container-type: inline-size;
+  aspect-ratio: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 3px;
+  overflow: hidden;
+  font: inherit;
+  text-align: center;
+  color: var(--color-base-content);
+  background: var(--color-base-300);
+  border: 3px solid var(--pixel-shadow);
+  border-radius: 0;
+  box-shadow:
+    inset 0 3px 0 0 rgb(255 255 255 / 0.15),
+    inset 0 -4px 0 0 rgb(0 0 0 / 0.3),
+    3px 3px 0 0 var(--pixel-shadow);
+  transition:
+    transform 80ms steps(2),
+    box-shadow 80ms steps(2),
+    background-color 80ms steps(2);
+}
+
+button.seat { cursor: pointer; }
+
+button.seat:hover {
+  transform: translateY(-2px);
+  box-shadow:
+    inset 0 3px 0 0 rgb(255 255 255 / 0.15),
+    inset 0 -4px 0 0 rgb(0 0 0 / 0.3),
+    3px 5px 0 0 var(--pixel-shadow);
+}
+
+button.seat:active {
+  transform: translate(3px, 3px);
+  box-shadow: inset 0 4px 0 0 rgb(0 0 0 / 0.3);
+}
+
+.seat-free { color: color-mix(in oklab, var(--color-base-content) 75%, transparent); }
+button.seat-free:hover { background: color-mix(in oklab, var(--color-primary) 30%, var(--color-base-300)); }
+
+.seat-mine {
+  background: var(--color-primary);
+  color: var(--color-primary-content);
+}
+
+.seat-taken {
+  background: var(--color-secondary);
+  color: var(--color-secondary-content);
+}
+
+button.seat-kick:hover {
+  background: var(--color-error);
+  color: var(--color-error-content);
+}
+
+.seat-aisle {
+  background: transparent;
+  border: 3px dashed transparent;
+  box-shadow: none;
+}
+
+button.seat-aisle {
+  border-color: color-mix(in oklab, var(--color-base-content) 25%, transparent);
+}
+
+button.seat-aisle:hover,
+button.seat-aisle:active {
+  transform: none;
+  box-shadow: none;
+  border-color: var(--color-primary);
+}
+
+.legend-swatch.seat-free { background: var(--color-base-300); }
+
+.seat-label {
+  font-family: var(--font-pixel-label);
+  font-size: clamp(9px, 20cqw, 18px);
+  line-height: 1;
+  opacity: 0.8;
+}
+
+.seat-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-pixel-body);
+  font-weight: 700;
+  font-size: clamp(10px, 22cqw, 28px);
+  line-height: 1.1;
+}
+
+/* ---------- Messages ---------- */
+
+.composer { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+
+.msg-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 4px 4px 0;
+  display: grid;
+  gap: 10px;
+}
+
+.msg {
+  padding: 10px 12px;
+  background: var(--color-base-200);
+  border: 3px solid var(--pixel-shadow);
+  box-shadow: 3px 3px 0 0 var(--pixel-shadow);
+}
+
+.msg-meta { display: flex; align-items: center; gap: 10px; }
+
+.msg-name {
+  font-family: var(--font-pixel-label);
+  color: var(--color-primary);
+  text-transform: uppercase;
+  overflow-wrap: anywhere;
+}
+
+.msg-time { font-size: 14px; color: color-mix(in oklab, var(--color-base-content) 60%, transparent); }
+
+.msg-del {
+  margin-left: auto;
+  padding: 0 6px;
+  font-family: var(--font-pixel-label);
+  font-size: 12px;
+  color: inherit;
+  background: transparent;
+  border: 2px solid transparent;
+  cursor: pointer;
+}
+
+.msg-del:hover { border-color: var(--color-error); color: var(--color-error); }
+
+.msg-body { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.empty {
+  padding: 16px;
+  text-align: center;
+  color: color-mix(in oklab, var(--color-base-content) 60%, transparent);
+  border: 3px dashed var(--color-base-300);
+}
+
+/* ---------- Admin ---------- */
+
+.admin-page { display: grid; gap: 32px; }
+.room-title { overflow-wrap: anywhere; }
+
+.invite {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.4fr) auto auto;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  background: var(--color-base-200);
+  border: 3px solid var(--pixel-shadow);
+}
+
+.invite-used { grid-template-columns: auto minmax(0, 1fr) auto; opacity: 0.8; }
+.invite-text { overflow-wrap: anywhere; }
+.invite-link { width: 100%; font-size: 13px; }
+
+@media (max-width: 760px) {
+  .invite { grid-template-columns: auto minmax(0, 1fr); }
+  .invite-link { grid-column: 1 / -1; }
+}
+
+.table-wrap { overflow-x: auto; }
+.table { width: 100%; }
+.table td { vertical-align: middle; }
+.user-name { display: flex; align-items: center; gap: 8px; }
+.actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+
+/* ---------- Toasts ---------- */
+
+.toasts {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  left: 16px;
+  z-index: 50;
+  display: grid;
+  justify-items: end;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.toast-item {
+  width: auto;
+  max-width: 420px;
+  pointer-events: auto;
+  /* Toasts are only added, never removed by script: fade out and get out of the way. */
+  animation: toast-out 6s steps(1) forwards;
+}
+
+@keyframes toast-out {
+  0%, 99% { visibility: visible; }
+  100% { visibility: hidden; }
+}
+
+.invite-url {
+  display: block;
+  margin-top: 6px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+/* ---------- Beamer ---------- */
+
+.beamer-body { overflow: hidden; }
+
+.beamer {
+  height: 100vh;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "head head"
+    "room msgs"
+    "foot foot";
+  gap: 20px;
+  padding: 20px 24px;
+  font-size: 20px;
+}
+
+.beamer-head { grid-area: head; display: flex; align-items: center; gap: 20px; }
+.beamer-head h1 { margin-right: auto; color: var(--color-primary); font-size: 32px; }
+.beamer-head .badge { font-size: 16px; padding: 14px 12px; }
+
+.beamer-clock { font-family: var(--font-pixel-display); font-size: 24px; }
+
+.live-dot {
+  width: 16px;
+  height: 16px;
+  background: var(--color-success);
+  border: 3px solid var(--pixel-shadow);
+}
+
+.live-dot.offline { background: var(--color-error); }
+
+.beamer-room {
+  grid-area: room;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 0;
+  padding: 20px;
+}
+
+[data-theme="pixel-art"] .beamer h2 { font-size: 20px; }
+
+.beamer-room .badge { font-size: 14px; padding: 12px 10px; }
+
+.beamer-room-area { flex: 1; min-height: 0; display: flex; }
+.beamer-room-area .room { flex: 1; min-height: 0; }
+
+/* Fit the whole grid into the space left, keeping seats square. */
+.beamer .seat-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  container-type: size;
+  display: grid;
+  place-items: center;
+}
+
+.beamer .seat-grid {
+  width: min(100cqw, 100cqh * var(--cols) / var(--rows));
+  aspect-ratio: var(--cols) / var(--rows);
+  grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
+  grid-template-rows: repeat(var(--rows), minmax(0, 1fr));
+  gap: clamp(3px, 0.8cqmin, 10px);
+}
+
+.beamer .seat { aspect-ratio: auto; }
+.beamer .seat-free .seat-label { opacity: 0.5; }
+
+.beamer-empty { margin: auto; text-align: center; }
+
+.pager { display: flex; gap: 8px; }
+.pager-dot { width: 12px; height: 12px; background: var(--color-base-300); border: 2px solid var(--pixel-shadow); }
+.pager-dot.active { background: var(--color-primary); }
+
+.beamer-msgs {
+  grid-area: msgs;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 0;
+  padding: 20px;
+  overflow: hidden;
+}
+
+.beamer-msgs .msg-list { overflow: hidden; align-content: start; }
+.beamer-msgs .msg-body { font-size: 24px; line-height: 1.3; }
+.beamer-msgs .msg-time { font-size: 16px; }
+
+.msg-new { animation: msg-flash 1.6s steps(8); }
+
+@keyframes msg-flash {
+  from { background: var(--color-primary); color: var(--color-primary-content); }
+  to { background: var(--color-base-200); }
+}
+
+.beamer-foot {
+  grid-area: foot;
+  text-align: center;
+  font-family: var(--font-pixel-label);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.beamer-foot strong { color: var(--color-primary); text-transform: none; }
+
+@media (max-width: 900px) {
+  .beamer-body { overflow: auto; }
+
+  .beamer {
+    height: auto;
+    overflow: visible;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "head" "room" "msgs" "foot";
+    padding: 16px;
+  }
+
+  .beamer-head { flex-wrap: wrap; }
+  .beamer-room { height: 70vh; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .seat { transition: none; }
+  button.seat:hover,
+  button.seat:active { transform: none; }
+  .msg-new { animation: none; outline: 3px solid var(--color-primary); }
+  .toast-item { animation-duration: 6s; }
+}

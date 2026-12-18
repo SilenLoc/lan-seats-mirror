@@ -5,13 +5,20 @@ edition = "2024"
 publish = false
 
 [dependencies]
+argon2 = { version = "0.5", features = ["std"] }
 env_logger = { version = "0.11", default-features = false, features = ["humantime"] }
+jiff = { version = "1.1.1", features = ["tzdb-bundle-always"] }
 log = "0.4"
+maud = { version = "0.27", features = ["actix-web"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.10"
 
 [dependencies.actix-web]
 version = "4"
 default-features = false
-features = ["macros"]
+features = ["macros", "cookies"]
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
@@ -29,3 +36,10 @@ strip = true
 lto = "fat"
 panic = "abort"
 codegen-units = 1
+
+# Password hashing is far too slow unoptimized; keep logins and tests fast in dev.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

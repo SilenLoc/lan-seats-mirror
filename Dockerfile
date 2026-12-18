@@ -43,16 +43,29 @@ FROM debian:bookworm-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --no-create-home --shell /usr/sbin/nologin seats
+    && useradd --system --no-create-home --shell /usr/sbin/nologin seats \
+    && mkdir /data \
+    && chown seats /data
 
 COPY --from=builder /usr/local/bin/seats /usr/local/bin/seats
 
 # Listen on all interfaces inside the container; the proxy is the only way in.
 # Binding port 80 as a non-root user is allowed because Docker sets
 # net.ipv4.ip_unprivileged_port_start=0 in container network namespaces.
+# Behind the proxy the site is served over HTTPS, so session cookies are Secure
+# and the client IP (for login rate limits) comes from X-Forwarded-For.
+# TZ sets the time zone of message times and the beamer clock.
 ENV BIND_ADDRESS=0.0.0.0 \
     PORT=80 \
-    RUST_LOG=info
+    RUST_LOG=info \
+    DATA_DIR=/data \
+    COOKIE_SECURE=1 \
+    TRUST_PROXY=1 \
+    TZ=Europe/Zurich
+
+# The SQLite database (accounts, rooms, seats, messages). Mount a volume here,
+# or everything is lost when the container is replaced.
+VOLUME /data
 
 EXPOSE 80
 
