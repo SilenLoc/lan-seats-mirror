@@ -768,3 +768,203 @@ pub fn clear_messages(conn: &Connection) -> AppResult<()> {
     conn.execute("DELETE FROM messages", [])?;
     Ok(())
 }
+
+// ---------- Cam rooms ----------
+
+/// Most cam rooms there can be at once.
+pub const MAX_CAM_ROOMS: i64 = 30;
+
+pub struct CamRoom {
+    pub id: i64,
+    pub name: String,
+    pub created_by: Option<i64>,
+}
+
+impl CamRoom {
+    /// Whoever opened a room can close it again; admins can close any.
+    pub fn can_close(&self, user: &User) -> bool {
+        user.is_admin || self.created_by == Some(user.id)
+    }
+}
+
+pub fn cam_rooms(conn: &Connection) -> AppResult<Vec<CamRoom>> {
+    Ok(conn
+        .prepare("SELECT id, name, created_by FROM cam_rooms ORDER BY id")?
+        .query_map([], |r| {
+            Ok(CamRoom {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                created_by: r.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn cam_room(conn: &Connection, id: i64) -> AppResult<CamRoom> {
+    conn.query_row(
+        "SELECT id, name, created_by FROM cam_rooms WHERE id = ?1",
+        [id],
+        |r| {
+            Ok(CamRoom {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                created_by: r.get(2)?,
+            })
+        },
+    )
+    .optional()?
+    .ok_or_else(|| AppError::not_found("This cam room was closed"))
+}
+
+pub fn create_cam_room(conn: &Connection, user: &User, name: &str) -> AppResult<i64> {
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM cam_rooms", [], |r| r.get(0))?;
+    if count >= MAX_CAM_ROOMS {
+        return Err(AppError::conflict(format!(
+            "There are already {MAX_CAM_ROOMS} cam rooms. Close one first."
+        )));
+    }
+    conn.execute(
+        "INSERT INTO cam_rooms (name, created_by, created_at) VALUES (?1, ?2, ?3)",
+        params![name, user.id, now_ms()],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+pub fn delete_cam_room(conn: &Connection, user: &User, id: i64) -> AppResult<()> {
+    if !cam_room(conn, id)?.can_close(user) {
+        return Err(AppError::forbidden(
+            "Only whoever opened this room or an admin can close it",
+        ));
+    }
+    conn.execute("DELETE FROM cam_rooms WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+// ---------- Donations ----------
+//
+// Play money for now: a donation only records who gave how much to whom.
+// Nothing is charged and nobody has a balance to spend from.
+
+pub struct Donation {
+    pub id: i64,
+    pub from_name: String,
+    pub to_name: String,
+    pub cents: i64,
+    pub message: String,
+    pub created_at: i64,
+}
+
+/// A person's donations added up.
+pub struct Tally {
+    pub user_id: i64,
+    pub name: String,
+    pub cents: i64,
+    pub count: i64,
+}
+
+/// Someone who can receive a donation.
+pub struct Person {
+    pub id: i64,
+    pub name: String,
+}
+
+pub fn people(conn: &Connection) -> AppResult<Vec<Person>> {
+    Ok(conn
+        .prepare("SELECT id, display_name FROM users ORDER BY display_name COLLATE NOCASE, id")?
+        .query_map([], |r| {
+            Ok(Person {
+                id: r.get(0)?,
+                name: r.get(1)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// The newest donations first.
+pub fn donations(conn: &Connection, limit: i64) -> AppResult<Vec<Donation>> {
+    Ok(conn
+        .prepare(
+            "SELECT d.id, f.display_name, t.display_name,
+                    d.amount_cents, d.message, d.created_at
+               FROM donations d
+               JOIN users f ON f.id = d.from_user
+               JOIN users t ON t.id = d.to_user
+              ORDER BY d.id DESC LIMIT ?1",
+        )?
+        .query_map([limit], |r| {
+            Ok(Donation {
+                id: r.get(0)?,
+                from_name: r.get(1)?,
+                to_name: r.get(2)?,
+                cents: r.get(3)?,
+                message: r.get(4)?,
+                created_at: r.get(5)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Who received (`by` = `to_user`) or gave (`by` = `from_user`) the most.
+fn tallies(conn: &Connection, by: &str, limit: i64) -> AppResult<Vec<Tally>> {
+    // `by` is one of two constant column names, never user input.
+    Ok(conn
+        .prepare(&format!(
+            "SELECT u.id, u.display_name, SUM(d.amount_cents), COUNT(*)
+               FROM donations d JOIN users u ON u.id = d.{by}
+              GROUP BY u.id
+              ORDER BY SUM(d.amount_cents) DESC, u.display_name COLLATE NOCASE
+              LIMIT ?1"
+        ))?
+        .query_map([limit], |r| {
+            Ok(Tally {
+                user_id: r.get(0)?,
+                name: r.get(1)?,
+                cents: r.get(2)?,
+                count: r.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn top_receivers(conn: &Connection, limit: i64) -> AppResult<Vec<Tally>> {
+    tallies(conn, "to_user", limit)
+}
+
+pub fn top_donors(conn: &Connection, limit: i64) -> AppResult<Vec<Tally>> {
+    tallies(conn, "from_user", limit)
+}
+
+/// Records a donation from `from` to someone else.
+pub fn donate(
+    conn: &Connection,
+    from: &User,
+    to: i64,
+    cents: i64,
+    message: &str,
+) -> AppResult<String> {
+    if to == from.id {
+        return Err(AppError::bad_request("You cannot donate to yourself"));
+    }
+    let name: String = conn
+        .query_row("SELECT display_name FROM users WHERE id = ?1", [to], |r| {
+            r.get(0)
+        })
+        .optional()?
+        .ok_or_else(|| AppError::not_found("That person does not exist (any more)"))?;
+    conn.execute(
+        "INSERT INTO donations (from_user, to_user, amount_cents, message, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![from.id, to, cents, message, now_ms()],
+    )?;
+    Ok(name)
+}
+
+pub fn delete_donation(conn: &Connection, id: i64) -> AppResult<()> {
+    conn.execute("DELETE FROM donations WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+pub fn clear_donations(conn: &Connection) -> AppResult<()> {
+    conn.execute("DELETE FROM donations", [])?;
+    Ok(())
+}

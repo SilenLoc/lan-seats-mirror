@@ -42,6 +42,22 @@ CREATE TABLE IF NOT EXISTS seats (
   since INTEGER NOT NULL,
   PRIMARY KEY (room_id, row, col)
 );
+CREATE TABLE IF NOT EXISTS cam_rooms (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS donations (
+  id INTEGER PRIMARY KEY,
+  from_user INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  to_user INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+  message TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS donations_to ON donations(to_user);
+CREATE INDEX IF NOT EXISTS donations_from ON donations(from_user);
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

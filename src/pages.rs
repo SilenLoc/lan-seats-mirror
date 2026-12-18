@@ -29,6 +29,7 @@ type Data = web::Data<AppState>;
 
 const MESSAGES_SHOWN: i64 = 100;
 const BOARD_MESSAGES: i64 = 30;
+const BOARD_DONATIONS: i64 = 4;
 /// How long the beamer shows each room when there are several.
 const ROTATE_SECS: i64 = 20;
 
@@ -60,7 +61,7 @@ pub fn page(status: StatusCode, markup: &Markup) -> HttpResponse {
         .body(markup.clone().into_string())
 }
 
-fn see_other(location: &str) -> HttpResponse {
+pub fn see_other(location: &str) -> HttpResponse {
     HttpResponse::SeeOther()
         .insert_header((LOCATION, location))
         .finish()
@@ -358,6 +359,8 @@ struct BoardQuery {
     k: Option<String>,
     /// Newest message id the beamer has shown.
     m: Option<i64>,
+    /// Newest donation id the beamer has shown.
+    d: Option<i64>,
 }
 
 /// What the beamer shows changes with the data, the room rotation and the clock.
@@ -368,14 +371,18 @@ fn board_key(version: u64, slot: i64, clock: &str) -> String {
 fn board_view_markup(
     req: &HttpRequest,
     state: &AppState,
-    pinned: Option<i64>,
-    seen: Option<i64>,
+    query: &BoardQuery,
     full_page: bool,
 ) -> AppResult<Markup> {
+    let pinned = query.room;
+    if state.cams.prune(std::time::Instant::now()) {
+        state.changed();
+    }
     let version = state.version();
     let conn = state.db();
     let rooms = store::rooms(&conn)?;
     let messages = store::messages(&conn, BOARD_MESSAGES)?;
+    let donations = store::donations(&conn, BOARD_DONATIONS)?;
     drop(conn);
 
     let now = now_ms();
@@ -396,10 +403,11 @@ fn board_view_markup(
         }
     };
     let newest = messages.first().map_or(0, |m| m.id);
+    let newest_donation = donations.first().map_or(0, |d| d.id);
     let clock = views::fmt_time(now);
     let key = board_key(version, slot, &clock);
     let room_param = pinned.map_or(String::new(), |id| format!("room={id}&"));
-    let poll = format!("/live/board?{room_param}k={key}&m={newest}");
+    let poll = format!("/live/board?{room_param}k={key}&m={newest}&d={newest_donation}");
     let host = req.connection_info().host().to_string();
 
     let view = BoardView {
@@ -410,12 +418,19 @@ fn board_view_markup(
         seen: if full_page {
             newest
         } else {
-            seen.unwrap_or(newest)
+            query.m.unwrap_or(newest)
         },
         poll,
         clock,
         host: &host,
         rotating,
+        donations: &donations,
+        donations_seen: if full_page {
+            newest_donation
+        } else {
+            query.d.unwrap_or(newest_donation)
+        },
+        on_camera: state.cams.on_camera(),
     };
     Ok(if full_page {
         views::board_page(&view)
@@ -432,9 +447,7 @@ async fn board(
     state: Data,
     query: web::Query<BoardQuery>,
 ) -> AppResult<HttpResponse> {
-    Ok(html(&board_view_markup(
-        &req, &state, query.room, None, true,
-    )?))
+    Ok(html(&board_view_markup(&req, &state, &query, true)?))
 }
 
 #[get("/live/board")]
@@ -451,11 +464,12 @@ async fn live_board(
             0
         }
     };
+    if state.cams.prune(std::time::Instant::now()) {
+        state.changed();
+    }
     let key = board_key(state.version(), rotating_slot, &views::fmt_time(now_ms()));
     if query.k.as_deref() == Some(key.as_str()) {
         return Ok(unchanged());
     }
-    Ok(html(&board_view_markup(
-        &req, &state, query.room, query.m, false,
-    )?))
+    Ok(html(&board_view_markup(&req, &state, &query, false)?))
 }

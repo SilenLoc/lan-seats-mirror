@@ -9,7 +9,10 @@ use std::{
 
 use rusqlite::Connection;
 
-use crate::error::{AppError, AppResult};
+use crate::{
+    error::{AppError, AppResult},
+    hub::CamHub,
+};
 
 /// Shared by every request.
 pub struct AppState {
@@ -22,11 +25,17 @@ pub struct AppState {
     pub dummy_hash: String,
     pub cookie_secure: bool,
     pub trust_proxy: bool,
+    /// Who is in which cam room. Not stored: it only lives while people are there.
+    pub cams: CamHub,
+    /// STUN/TURN server URLs handed to browsers in cam rooms. Empty means
+    /// direct connections only, which is all a LAN needs.
+    pub ice_servers: Vec<String>,
 }
 
 pub struct Config {
     pub cookie_secure: bool,
     pub trust_proxy: bool,
+    pub ice_servers: Vec<String>,
 }
 
 impl AppState {
@@ -38,6 +47,8 @@ impl AppState {
             dummy_hash: crate::auth::hash_password("not a real password"),
             cookie_secure: config.cookie_secure,
             trust_proxy: config.trust_proxy,
+            cams: CamHub::default(),
+            ice_servers: config.ice_servers.clone(),
         }
     }
 
@@ -115,4 +126,65 @@ pub fn password(value: &str) -> AppResult<&str> {
         ));
     }
     Ok(value)
+}
+
+/// Smallest and largest donation, in cents.
+pub const AMOUNT_MIN: i64 = 50;
+pub const AMOUNT_MAX: i64 = 1000 * 100;
+
+/// Parses an amount like `5`, `5.5`, `5.50` or `5,50` into cents.
+pub fn amount(value: &str) -> AppResult<i64> {
+    let bad = || {
+        AppError::bad_request(format!(
+            "Amount must be between {}.{:02} and {}",
+            AMOUNT_MIN / 100,
+            AMOUNT_MIN % 100,
+            AMOUNT_MAX / 100
+        ))
+    };
+    let s = value.trim().replace(',', ".");
+    let (whole, frac) = s.split_once('.').unwrap_or((&s, ""));
+    let digits = |d: &str| d.chars().all(|c| c.is_ascii_digit());
+    if whole.is_empty() && frac.is_empty() {
+        return Err(AppError::bad_request("Amount is required"));
+    }
+    if !digits(whole) || !digits(frac) || whole.len() > 7 || frac.len() > 2 {
+        return Err(bad());
+    }
+    let whole: i64 = if whole.is_empty() {
+        0
+    } else {
+        whole.parse().map_err(|_| bad())?
+    };
+    let frac: i64 = match frac.len() {
+        0 => 0,
+        1 => frac.parse::<i64>().map_err(|_| bad())? * 10,
+        _ => frac.parse().map_err(|_| bad())?,
+    };
+    let cents = whole * 100 + frac;
+    if !(AMOUNT_MIN..=AMOUNT_MAX).contains(&cents) {
+        return Err(bad());
+    }
+    Ok(cents)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn amounts_parse_to_cents() {
+        for (input, cents) in [
+            ("5", 500),
+            ("5.5", 550),
+            ("5,50", 550),
+            (" 12.05 ", 1205),
+            (".5", 50),
+            ("1000", 100_000),
+            ("5.", 500),
+        ] {
+            assert_eq!(super::amount(input).unwrap(), cents, "{input}");
+        }
+        for input in ["", "0", "0.49", "1000.01", "-5", "5.555", "1e3", "abc", "."] {
+            assert!(super::amount(input).is_err(), "{input}");
+        }
+    }
 }

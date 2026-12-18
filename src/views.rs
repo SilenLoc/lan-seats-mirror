@@ -2,14 +2,20 @@
 //! themselves with htmx (`every 2s`); the server answers 204 when nothing changed,
 //! which htmx does not swap.
 
+use std::collections::HashMap;
+
 use maud::{DOCTYPE, Markup, PreEscaped, html};
 
 use crate::{
     auth::User,
-    store::{Cell, Invite, Item, Kind, Member, Message, Room},
+    hub::PeerInfo,
+    store::{CamRoom, Cell, Donation, Invite, Item, Kind, Member, Message, Person, Room, Tally},
 };
 
 pub const MESSAGE_MAX: usize = 280;
+pub const DONATION_MESSAGE_MAX: usize = 140;
+/// Donations are play money for now; this only labels the amounts.
+pub const CURRENCY: &str = "CHF";
 const POLL: &str = "every 2s";
 
 // ---------- Formatting ----------
@@ -27,6 +33,11 @@ pub fn fmt_time(ms: i64) -> String {
 
 pub fn fmt_date(ms: i64) -> String {
     zoned(ms).map_or_else(String::new, |z| z.strftime("%-d %b, %H:%M").to_string())
+}
+
+/// `CHF 5.50`.
+pub fn fmt_money(cents: i64) -> String {
+    format!("{CURRENCY} {}.{:02}", cents / 100, cents % 100)
 }
 
 fn iso(ms: i64) -> String {
@@ -66,6 +77,8 @@ fn head(title: &str) -> Markup {
 #[derive(PartialEq, Eq, Clone, Copy)]
 pub enum Nav {
     Board,
+    Cams,
+    Donations,
     Admin,
     None,
 }
@@ -81,6 +94,8 @@ pub fn layout(title: &str, user: Option<&User>, nav: Nav, content: &Markup) -> M
                     @if let Some(user) = user {
                         nav.nav aria-label="Main" {
                             a.btn.btn-sm.btn-primary[nav == Nav::Board] href="/" { "Board" }
+                            a.btn.btn-sm.btn-primary[nav == Nav::Cams] href="/cams" { "Cams" }
+                            a.btn.btn-sm.btn-primary[nav == Nav::Donations] href="/donations" { "Donate" }
                             @if user.is_admin {
                                 a.btn.btn-sm.btn-primary[nav == Nav::Admin] href="/admin" { "Admin" }
                             }
@@ -361,7 +376,9 @@ fn user_cell(user: &User, room: &Room, cell: Cell, label: &str) -> Markup {
             { (seat_inner(label, Some("You"))) }
         },
         Some(o) => html! {
-            div.seat.seat-taken title=(format!("{label}: {}", o.name)) {
+            a.seat.seat-taken href=(format!("/donations?to={}", o.user_id))
+                title=(format!("{label}: {}. Click to send a donation.", o.name))
+            {
                 (seat_inner(label, Some(&o.name)))
             }
         },
@@ -436,6 +453,11 @@ pub struct BoardView<'a> {
     pub clock: String,
     pub host: &'a str,
     pub rotating: bool,
+    pub donations: &'a [Donation],
+    /// Donations newer than this id flash once.
+    pub donations_seen: i64,
+    /// People in a cam room with their camera on.
+    pub on_camera: usize,
 }
 
 pub fn board_page(view: &BoardView) -> Markup {
@@ -462,6 +484,9 @@ pub fn board_live(v: &BoardView) -> Markup {
                     h1 { "Seats" }
                 }
                 span.badge.badge-secondary { (seated) "/" (total) " seated" }
+                @if v.on_camera > 0 {
+                    span.badge.badge-accent { (v.on_camera) " on cam" }
+                }
                 span.beamer-clock { (v.clock) }
             }
             section.card.beamer-room {
@@ -495,6 +520,16 @@ pub fn board_live(v: &BoardView) -> Markup {
             }
             div.beamer-split role="separator" tabindex="0" aria-orientation="vertical"
                 aria-label="Resize the seat plan and messages" title="Drag to resize. Double-click to reset." {}
+            @if !v.donations.is_empty() {
+                section.card.beamer-dons {
+                    h2 { "Donations" }
+                    ol.msg-list {
+                        @for d in v.donations {
+                            (donation_item(d, false, d.id > v.donations_seen))
+                        }
+                    }
+                }
+            }
             section.card.beamer-msgs {
                 h2 { "Messages" }
                 ol.msg-list {
@@ -541,6 +576,16 @@ pub fn admin_page(
                         hx-post="/admin/messages/clear" hx-target="#toasts" hx-swap="beforeend"
                         hx-confirm="Delete every message on the board?"
                     { "Clear all messages" }
+                }
+            }
+            section.card.panel {
+                h2 { "Donations" }
+                p.muted { "Donations are play money: nothing is charged. You can delete single ones on the donations page. This removes all of them and resets the leaderboard." }
+                div {
+                    button.btn.btn-error type="button"
+                        hx-post="/admin/donations/clear" hx-target="#toasts" hx-swap="beforeend"
+                        hx-confirm="Delete every donation and reset the leaderboard?"
+                    { "Clear all donations" }
                 }
             }
         }
@@ -844,6 +889,261 @@ pub fn admin_people(members: &[Member], admin: &User, version: u64) -> Markup {
                     }
                 }
             }
+        }
+    }
+}
+
+// ---------- Cam rooms ----------
+
+pub fn cams_page(
+    user: &User,
+    rooms: &[CamRoom],
+    live: &HashMap<i64, Vec<PeerInfo>>,
+    version: u64,
+) -> Markup {
+    let content = html! {
+        div.vstack {
+            div.panel-head {
+                h1 { "Cam rooms" }
+            }
+            p.muted {
+                "Join a room to stream your camera to everyone in it, or just watch. "
+                "Video goes straight from browser to browser and is never recorded."
+            }
+            (cam_list(user, rooms, live, version))
+            form.card.panel method="post" action="/cams" {
+                h3 { "Open a cam room" }
+                div.form-row {
+                    (field("Name", &html! { input.input.w-full name="name" maxlength="60" required placeholder="Chill corner"; }, None))
+                    button.btn.btn-primary type="submit" { "Open and join" }
+                }
+            }
+        }
+    };
+    layout("Cams", Some(user), Nav::Cams, &content)
+}
+
+/// The cam rooms and who is in each. Polls, so people show up as they join.
+pub fn cam_list(
+    user: &User,
+    rooms: &[CamRoom],
+    live: &HashMap<i64, Vec<PeerInfo>>,
+    version: u64,
+) -> Markup {
+    html! {
+        div.cam-list id="cam-list"
+            hx-get=(format!("/live/cams?v={version}"))
+            hx-trigger=(POLL) hx-swap="outerHTML"
+        {
+            @if rooms.is_empty() { p.empty { "No cam rooms yet. Open the first one below." } }
+            @for room in rooms {
+                @let peers = live.get(&room.id).map_or(&[][..], Vec::as_slice);
+                section.card.panel.cam-card {
+                    div.panel-head {
+                        h3.room-title { (room.name) }
+                        @if peers.is_empty() {
+                            span.badge.badge-ghost { "Empty" }
+                        } @else {
+                            span.badge.badge-accent { (peers.len()) " in the room" }
+                        }
+                    }
+                    @if peers.is_empty() {
+                        p.muted { "Nobody here yet." }
+                    } @else {
+                        ul.cam-people {
+                            @for p in peers {
+                                li {
+                                    span.cam-dot.is-on[p.video] title=(if p.video { "Camera on" } else { "Watching" }) {}
+                                    (p.name)
+                                }
+                            }
+                        }
+                    }
+                    div.row {
+                        a.btn.btn-sm.btn-primary href=(format!("/cams/{}", room.id)) { "Join" }
+                        @if room.can_close(user) {
+                            button.btn.btn-sm.btn-error type="button"
+                                hx-post=(format!("/cams/{}/delete", room.id))
+                                hx-target="#cam-list" hx-swap="outerHTML"
+                                hx-confirm=(format!("Close \"{}\"? Everyone in it is sent out.", room.name))
+                            { "Close" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A cam room. The script (`/static/cams.js`) joins, connects to everyone
+/// and builds the video tiles.
+pub fn cam_room_page(user: &User, room: &CamRoom, people: &[Person], ice: &str) -> Markup {
+    let content = html! {
+        div.cam-page id="cam" data-room=(room.id) data-me=(user.id) data-name=(user.display_name) data-ice=(ice) {
+            header.cam-bar {
+                a.btn.btn-sm href="/cams" { "< Cams" }
+                h1.cam-title { (room.name) }
+                span.cam-status id="cam-status" aria-live="polite" {}
+                div.cam-controls id="cam-controls" hidden {
+                    button.btn.btn-sm type="button" id="cam-video" aria-pressed="false" { "Camera" }
+                    button.btn.btn-sm type="button" id="cam-audio" aria-pressed="false" { "Mic" }
+                    button.btn.btn-sm.btn-error type="button" id="cam-leave" { "Leave" }
+                }
+            }
+            div.cam-layout {
+                div.cam-main {
+                    div.card.panel.cam-join id="cam-join" {
+                        h2 { "Join the room" }
+                        p.muted {
+                            "Everyone in the room sees and hears you while your camera and mic are on. "
+                            "You can turn them off any time, or just watch."
+                        }
+                        div.row {
+                            button.btn.btn-primary type="button" id="join-cam" { "Join with camera" }
+                            button.btn type="button" id="join-watch" { "Just watch" }
+                        }
+                        p.field-hint.hint-error id="cam-insecure" hidden {
+                            "Browsers only share a camera on a secure (https) page, so you can only watch here."
+                        }
+                    }
+                    div.cam-grid id="cam-grid" {}
+                }
+                aside.cam-side {
+                    (donate_panel(user, people, None, None))
+                }
+            }
+        }
+        script src="/static/cams.js" defer {}
+    };
+    layout(&room.name, Some(user), Nav::Cams, &content)
+}
+
+// ---------- Donations ----------
+
+pub fn donations_page(
+    user: &User,
+    people: &[Person],
+    to: Option<i64>,
+    board: &DonationBoard,
+    version: u64,
+) -> Markup {
+    let content = html! {
+        div.home-grid.donate-grid {
+            div.vstack {
+                (donate_panel(user, people, to, None))
+            }
+            (donation_board(user, board, version))
+        }
+    };
+    layout("Donate", Some(user), Nav::Donations, &content)
+}
+
+/// The form to give someone a donation. `sent` confirms the last one.
+pub fn donate_panel(user: &User, people: &[Person], to: Option<i64>, sent: Option<&str>) -> Markup {
+    html! {
+        section.card.panel id="donate-panel" {
+            div.panel-head {
+                h2 { "Send a donation" }
+                span.badge.badge-warning { "Play money" }
+            }
+            p.field-hint { "Nothing is charged yet. Donations show who backs whom, on the leaderboard and the beamer." }
+            @if let Some(sent) = sent { div.alert.alert-success role="status" { (sent) } }
+            form.donate-form hx-post="/donations" hx-target="#donate-panel" hx-swap="outerHTML" {
+                (field("To", &html! {
+                    select.select.w-full id="donate-to" name="to" required {
+                        option value="" disabled selected[to.is_none()] { "Pick someone" }
+                        @for p in people.iter().filter(|p| p.id != user.id) {
+                            option value=(p.id) selected[to == Some(p.id)] { (p.name) }
+                        }
+                    }
+                }, None))
+                (field(&format!("Amount ({CURRENCY})"), &html! {
+                    input.input.w-full id="donate-amount" name="amount" inputmode="decimal" required
+                        autocomplete="off" placeholder="5.00" autofocus[sent.is_some()];
+                }, None))
+                (field("Message", &html! {
+                    input.input.w-full name="message" maxlength=(DONATION_MESSAGE_MAX) autocomplete="off"
+                        placeholder="Optional, shown with the donation";
+                }, None))
+                button.btn.btn-primary type="submit" { "Donate" }
+            }
+        }
+    }
+}
+
+pub struct DonationBoard {
+    pub recent: Vec<Donation>,
+    pub receivers: Vec<Tally>,
+    pub donors: Vec<Tally>,
+}
+
+/// Leaderboard and recent donations. Polls, so new donations show up.
+pub fn donation_board(user: &User, board: &DonationBoard, version: u64) -> Markup {
+    html! {
+        section.card.panel id="donation-board"
+            hx-get=(format!("/live/donations?v={version}"))
+            hx-trigger=(POLL) hx-swap="outerHTML"
+        {
+            h2 { "Leaderboard" }
+            div.tally-grid {
+                (tally_list("Most received", &board.receivers, user.id))
+                (tally_list("Most generous", &board.donors, user.id))
+            }
+            h2 { "Recent donations" }
+            ol.msg-list {
+                @for d in &board.recent {
+                    (donation_item(d, user.is_admin, false))
+                }
+                @if board.recent.is_empty() { li.empty { "No donations yet. Be the first!" } }
+            }
+        }
+    }
+}
+
+fn tally_list(title: &str, tallies: &[Tally], me: i64) -> Markup {
+    html! {
+        div.tally {
+            h3 { (title) }
+            @if tallies.is_empty() {
+                p.muted { "Nobody yet." }
+            } @else {
+                ol.tally-list {
+                    @for (rank, t) in tallies.iter().enumerate() {
+                        li.is-me[t.user_id == me] {
+                            span.tally-rank { (rank + 1) "." }
+                            span.tally-name { (t.name) }
+                            span.tally-amount { (fmt_money(t.cents)) }
+                            span.field-hint {
+                                @if t.count == 1 { "1 donation" } @else { (t.count) " donations" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn donation_item(d: &Donation, can_delete: bool, is_new: bool) -> Markup {
+    html! {
+        li.msg.don.msg-new[is_new] {
+            div.msg-meta {
+                span.don-who {
+                    span.msg-name { (d.from_name) }
+                    span.don-to { " to " }
+                    span.msg-name { (d.to_name) }
+                }
+                span.don-amount { (fmt_money(d.cents)) }
+                time.msg-time datetime=(iso(d.created_at)) { (fmt_time(d.created_at)) }
+                @if can_delete {
+                    button.msg-del type="button" title="Delete donation" aria-label="Delete donation"
+                        hx-post=(format!("/donations/{}/delete", d.id))
+                        hx-target="#donation-board" hx-swap="outerHTML"
+                        hx-confirm="Delete this donation?"
+                    { "X" }
+                }
+            }
+            @if !d.message.is_empty() { p.msg-body { (d.message) } }
         }
     }
 }
