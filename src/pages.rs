@@ -30,6 +30,8 @@ type Data = web::Data<AppState>;
 const MESSAGES_SHOWN: i64 = 100;
 const BOARD_MESSAGES: i64 = 30;
 const BOARD_DONATIONS: i64 = 4;
+/// How many of those who received the most the beamer ranks.
+const BOARD_TOP: i64 = 3;
 /// How long the beamer shows each room when there are several.
 const ROTATE_SECS: i64 = 20;
 
@@ -61,7 +63,7 @@ pub fn page(status: StatusCode, markup: &Markup) -> HttpResponse {
         .body(markup.clone().into_string())
 }
 
-pub fn see_other(location: &str) -> HttpResponse {
+fn see_other(location: &str) -> HttpResponse {
     HttpResponse::SeeOther()
         .insert_header((LOCATION, location))
         .finish()
@@ -375,14 +377,12 @@ fn board_view_markup(
     full_page: bool,
 ) -> AppResult<Markup> {
     let pinned = query.room;
-    if state.cams.prune(std::time::Instant::now()) {
-        state.changed();
-    }
     let version = state.version();
     let conn = state.db();
     let rooms = store::rooms(&conn)?;
     let messages = store::messages(&conn, BOARD_MESSAGES)?;
     let donations = store::donations(&conn, BOARD_DONATIONS)?;
+    let top = store::top_receivers(&conn, BOARD_TOP)?;
     drop(conn);
 
     let now = now_ms();
@@ -430,7 +430,7 @@ fn board_view_markup(
         } else {
             query.d.unwrap_or(newest_donation)
         },
-        on_camera: state.cams.on_camera(),
+        top: &top,
     };
     Ok(if full_page {
         views::board_page(&view)
@@ -464,9 +464,6 @@ async fn live_board(
             0
         }
     };
-    if state.cams.prune(std::time::Instant::now()) {
-        state.changed();
-    }
     let key = board_key(state.version(), rotating_slot, &views::fmt_time(now_ms()));
     if query.k.as_deref() == Some(key.as_str()) {
         return Ok(unchanged());

@@ -1,11 +1,9 @@
 mod admin;
 mod assets;
 mod auth;
-mod cams;
 mod db;
 mod donations;
 mod error;
-mod hub;
 mod pages;
 mod state;
 mod store;
@@ -72,7 +70,6 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
     .service(up)
     .configure(pages::configure)
     .configure(admin::configure)
-    .configure(cams::configure)
     .configure(donations::configure)
     .configure(assets::configure);
 }
@@ -105,15 +102,6 @@ async fn main() -> std::io::Result<()> {
     let config = Config {
         cookie_secure: env_flag("COOKIE_SECURE"),
         trust_proxy: env_flag("TRUST_PROXY"),
-        // Comma-separated, e.g. `stun:stun.example.org:3478`. Only needed when
-        // people are not on the same network.
-        ice_servers: std::env::var("ICE_SERVERS")
-            .unwrap_or_default()
-            .split(',')
-            .map(str::trim)
-            .filter(|url| !url.is_empty())
-            .map(String::from)
-            .collect(),
     };
     let state = web::Data::new(AppState::new(conn, &config));
 

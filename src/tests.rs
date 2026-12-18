@@ -15,7 +15,6 @@ fn new_state() -> web::Data<AppState> {
     let config = Config {
         cookie_secure: false,
         trust_proxy: false,
-        ice_servers: Vec::new(),
     };
     web::Data::new(AppState::new(conn, &config))
 }
@@ -695,6 +694,14 @@ async fn donations_go_to_someone_else_and_show_up_everywhere() {
     assert!(r.body.contains("Most received"));
     let r = send!(app, Method::GET, "/board", None);
     assert!(r.body.contains("Donations"));
+    assert!(r.body.contains("Most backed"));
+    assert!(
+        r.body.contains(
+            r#"<span class="tally-name">alice</span><span class="tally-amount">CHF 5.50</span>"#
+        ),
+        "{}",
+        r.body
+    );
     assert!(r.body.contains("gg &lt;wp&gt;"));
 
     // Only admins delete donations.
@@ -707,107 +714,4 @@ async fn donations_go_to_someone_else_and_show_up_everywhere() {
     assert_eq!(r.status, StatusCode::FORBIDDEN);
     let r = send!(app, Method::POST, "/admin/donations/clear", Some(&alice));
     assert_eq!(r.status, StatusCode::OK);
-}
-
-#[actix_web::test]
-async fn cam_rooms_relay_setup_messages_between_their_members() {
-    let state = new_state();
-    let app = app!(state);
-    let (_, alice) = signup!(app, "alice", "");
-    let code = invite!(app, alice);
-    let (_, bob) = signup!(app, "bob", &code);
-    let code = invite!(app, alice);
-    let (_, carol) = signup!(app, "carol", &code);
-
-    let r = send!(
-        app,
-        Method::POST,
-        "/cams",
-        Some(&bob),
-        &[("name", "Chill <corner>")]
-    );
-    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
-    assert_eq!(r.location.as_deref(), Some("/cams/1"));
-    let r = send!(app, Method::GET, "/cams/1", Some(&carol));
-    assert_eq!(r.status, StatusCode::OK);
-    assert!(r.body.contains("Chill &lt;corner&gt;"));
-    assert!(r.body.contains("/static/cams.js"));
-
-    let peer = |body: &str| -> String {
-        serde_json::from_str::<serde_json::Value>(body).unwrap()["peer"]
-            .as_str()
-            .unwrap()
-            .to_string()
-    };
-    let (status, body) = send_json!(
-        app,
-        "/cams/1/join",
-        bob,
-        &serde_json::json!({ "video": true, "audio": true })
-    );
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let b = peer(&body);
-    let (_, body) = send_json!(app, "/cams/1/join", carol, &serde_json::json!({}));
-    let c = peer(&body);
-
-    // The list shows who is in the room.
-    let r = send!(app, Method::GET, "/cams", Some(&alice));
-    assert!(r.body.contains("2 in the room"), "{}", r.body);
-
-    let offer = serde_json::json!({ "peer": b, "signals": [{ "to": c, "data": { "description": { "type": "offer", "sdp": "x" } } }] });
-    let (status, _) = send_json!(app, "/cams/1/signal", bob, &offer);
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    // Nobody can send as someone else's peer.
-    let (status, _) = send_json!(app, "/cams/1/signal", alice, &offer);
-    assert_eq!(status, StatusCode::GONE);
-
-    let r = send!(
-        app,
-        Method::GET,
-        &format!("/cams/1/poll?peer={c}&after=0&video=0&audio=0"),
-        Some(&carol)
-    );
-    assert_eq!(r.status, StatusCode::OK);
-    let update: serde_json::Value = serde_json::from_str(&r.body).unwrap();
-    assert_eq!(update["peers"].as_array().unwrap().len(), 2);
-    assert_eq!(update["signals"][0]["from"], b.as_str());
-    assert_eq!(update["signals"][0]["data"]["description"]["type"], "offer");
-    // Polling with someone else's peer id gets nothing.
-    let r = send!(
-        app,
-        Method::GET,
-        &format!("/cams/1/poll?peer={c}&after=0"),
-        Some(&alice)
-    );
-    assert_eq!(r.status, StatusCode::GONE);
-
-    // Only whoever opened the room (or an admin) closes it; everyone in it is sent out.
-    let r = send!(app, Method::POST, "/cams/1/delete", Some(&carol));
-    assert_eq!(r.status, StatusCode::FORBIDDEN);
-    let r = send!(app, Method::POST, "/cams/1/delete", Some(&bob));
-    assert_eq!(r.status, StatusCode::OK);
-    let r = send!(
-        app,
-        Method::GET,
-        &format!("/cams/1/poll?peer={c}&after=0"),
-        Some(&carol)
-    );
-    assert_eq!(r.status, StatusCode::GONE);
-    let (status, _) = send_json!(app, "/cams/1/join", carol, &serde_json::json!({}));
-    assert_eq!(status, StatusCode::NOT_FOUND);
-
-    // Leaving takes you out of the list.
-    let r = send!(app, Method::POST, "/cams", Some(&alice), &[("name", "Two")]);
-    let room = r.location.unwrap();
-    let (_, body) = send_json!(app, &format!("{room}/join"), alice, &serde_json::json!({}));
-    let a = peer(&body);
-    let (status, _) = send_json!(
-        app,
-        &format!("{room}/leave"),
-        alice,
-        &serde_json::json!({ "peer": a })
-    );
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    let r = send!(app, Method::GET, "/cams", Some(&alice));
-    assert!(r.body.contains("Nobody here yet"));
 }

@@ -759,154 +759,6 @@ button.seat-kick:hover {
 .user-name { display: flex; align-items: center; gap: 8px; }
 .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 
-/* ---------- Cam rooms ---------- */
-
-.cam-list {
-  display: grid;
-  gap: 16px;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
-}
-
-.cam-people {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 14px;
-}
-
-.cam-people li { display: inline-flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
-
-.cam-dot {
-  flex: none;
-  width: 10px;
-  height: 10px;
-  border: var(--hl-stroke) solid var(--hl-line-strong);
-  border-radius: 50%;
-}
-
-.cam-dot.is-on { background: var(--color-error); border-color: var(--color-error); }
-
-.page:has(> .cam-page) { max-width: 1600px; }
-
-.cam-page { display: grid; gap: 16px; }
-
-.cam-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 14px;
-}
-
-.cam-title { overflow-wrap: anywhere; }
-.cam-status { font-size: 14px; margin-right: auto; }
-.cam-status.is-ok { color: var(--color-success); }
-.cam-status.is-warn { color: var(--color-warning); }
-.cam-status.is-error { color: var(--color-error); }
-.cam-controls { display: flex; flex-wrap: wrap; gap: 8px; }
-
-.cam-layout {
-  display: grid;
-  gap: 24px;
-  grid-template-columns: minmax(0, 1fr) minmax(280px, 340px);
-  align-items: start;
-}
-
-@media (max-width: 900px) {
-  .cam-layout { grid-template-columns: minmax(0, 1fr); }
-}
-
-.cam-main { display: grid; gap: 16px; min-width: 0; }
-
-.cam-grid {
-  display: grid;
-  gap: 12px;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
-}
-
-.cam-grid:empty { display: none; }
-
-.cam-tile {
-  position: relative;
-  margin: 0;
-  aspect-ratio: 4 / 3;
-  overflow: hidden;
-  background: var(--color-base-200);
-  border: var(--hl-stroke) solid var(--hl-line-strong);
-  border-radius: var(--hl-radius);
-}
-
-.cam-tile video {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  background: #000;
-}
-
-/* Like a mirror: moving left moves your picture left. */
-.cam-tile.is-self video { transform: scaleX(-1); }
-
-.cam-off {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  background: var(--color-base-200);
-}
-
-.cam-initial {
-  display: grid;
-  place-items: center;
-  width: 72px;
-  height: 72px;
-  font-family: var(--font-display);
-  font-size: 30px;
-  border: var(--hl-stroke) solid var(--hl-line-strong);
-  border-radius: 50%;
-}
-
-.cam-note { font-size: 14px; color: color-mix(in oklab, var(--color-base-content) 65%, transparent); }
-
-.cam-bar-tile {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
-  padding: 8px 10px;
-  color: #fff;
-  background: linear-gradient(transparent, rgb(0 0 0 / 0.75));
-}
-
-.cam-name {
-  margin-right: auto;
-  font-family: var(--font-label);
-  font-size: 13px;
-  font-weight: 800;
-  text-transform: uppercase;
-  letter-spacing: var(--hl-tracking);
-  overflow-wrap: anywhere;
-}
-
-.cam-muted,
-.cam-conn {
-  padding: 0 8px;
-  font-size: 12px;
-  background: rgb(0 0 0 / 0.6);
-  border: var(--hl-stroke) solid currentColor;
-  border-radius: 999px;
-}
-
-.cam-muted { color: var(--color-error); }
-
 /* ---------- Donations ---------- */
 
 .donate-form { display: grid; gap: 12px; }
@@ -1141,6 +993,11 @@ button.seat-kick:hover {
   gap: 12px;
   padding: 16px 20px;
 }
+.beamer-dons h3 { font-size: 15px; opacity: 0.75; }
+.beamer-top li { flex-wrap: nowrap; font-size: 22px; }
+.beamer-top .tally-name { min-width: 0; }
+.beamer-top .tally-amount { margin-left: auto; white-space: nowrap; color: var(--color-primary); }
+.beamer-top li:first-child { font-size: 26px; }
 .beamer-dons .msg { padding: 8px 12px; }
 .beamer-dons .msg-body { font-size: 18px; }
 .beamer-dons .don-amount { font-size: 18px; }

@@ -9,10 +9,7 @@ use std::{
 
 use rusqlite::Connection;
 
-use crate::{
-    error::{AppError, AppResult},
-    hub::CamHub,
-};
+use crate::error::{AppError, AppResult};
 
 /// Shared by every request.
 pub struct AppState {
@@ -25,17 +22,11 @@ pub struct AppState {
     pub dummy_hash: String,
     pub cookie_secure: bool,
     pub trust_proxy: bool,
-    /// Who is in which cam room. Not stored: it only lives while people are there.
-    pub cams: CamHub,
-    /// STUN/TURN server URLs handed to browsers in cam rooms. Empty means
-    /// direct connections only, which is all a LAN needs.
-    pub ice_servers: Vec<String>,
 }
 
 pub struct Config {
     pub cookie_secure: bool,
     pub trust_proxy: bool,
-    pub ice_servers: Vec<String>,
 }
 
 impl AppState {
@@ -47,8 +38,6 @@ impl AppState {
             dummy_hash: crate::auth::hash_password("not a real password"),
             cookie_secure: config.cookie_secure,
             trust_proxy: config.trust_proxy,
-            cams: CamHub::default(),
-            ice_servers: config.ice_servers.clone(),
         }
     }
 

@@ -2,14 +2,11 @@
 //! themselves with htmx (`every 2s`); the server answers 204 when nothing changed,
 //! which htmx does not swap.
 
-use std::collections::HashMap;
-
 use maud::{DOCTYPE, Markup, PreEscaped, html};
 
 use crate::{
     auth::User,
-    hub::PeerInfo,
-    store::{CamRoom, Cell, Donation, Invite, Item, Kind, Member, Message, Person, Room, Tally},
+    store::{Cell, Donation, Invite, Item, Kind, Member, Message, Person, Room, Tally},
 };
 
 pub const MESSAGE_MAX: usize = 280;
@@ -77,7 +74,6 @@ fn head(title: &str) -> Markup {
 #[derive(PartialEq, Eq, Clone, Copy)]
 pub enum Nav {
     Board,
-    Cams,
     Donations,
     Admin,
     None,
@@ -94,7 +90,6 @@ pub fn layout(title: &str, user: Option<&User>, nav: Nav, content: &Markup) -> M
                     @if let Some(user) = user {
                         nav.nav aria-label="Main" {
                             a.btn.btn-sm.btn-primary[nav == Nav::Board] href="/" { "Board" }
-                            a.btn.btn-sm.btn-primary[nav == Nav::Cams] href="/cams" { "Cams" }
                             a.btn.btn-sm.btn-primary[nav == Nav::Donations] href="/donations" { "Donate" }
                             @if user.is_admin {
                                 a.btn.btn-sm.btn-primary[nav == Nav::Admin] href="/admin" { "Admin" }
@@ -456,8 +451,8 @@ pub struct BoardView<'a> {
     pub donations: &'a [Donation],
     /// Donations newer than this id flash once.
     pub donations_seen: i64,
-    /// People in a cam room with their camera on.
-    pub on_camera: usize,
+    /// Who received the most, with how much.
+    pub top: &'a [Tally],
 }
 
 pub fn board_page(view: &BoardView) -> Markup {
@@ -484,9 +479,6 @@ pub fn board_live(v: &BoardView) -> Markup {
                     h1 { "Seats" }
                 }
                 span.badge.badge-secondary { (seated) "/" (total) " seated" }
-                @if v.on_camera > 0 {
-                    span.badge.badge-accent { (v.on_camera) " on cam" }
-                }
                 span.beamer-clock { (v.clock) }
             }
             section.card.beamer-room {
@@ -523,6 +515,17 @@ pub fn board_live(v: &BoardView) -> Markup {
             @if !v.donations.is_empty() {
                 section.card.beamer-dons {
                     h2 { "Donations" }
+                    h3 { "Most backed" }
+                    ol.tally-list.beamer-top {
+                        @for (rank, t) in v.top.iter().enumerate() {
+                            li {
+                                span.tally-rank { (rank + 1) "." }
+                                span.tally-name { (t.name) }
+                                span.tally-amount { (fmt_money(t.cents)) }
+                            }
+                        }
+                    }
+                    h3 { "Latest" }
                     ol.msg-list {
                         @for d in v.donations {
                             (donation_item(d, false, d.id > v.donations_seen))
@@ -891,131 +894,6 @@ pub fn admin_people(members: &[Member], admin: &User, version: u64) -> Markup {
             }
         }
     }
-}
-
-// ---------- Cam rooms ----------
-
-pub fn cams_page(
-    user: &User,
-    rooms: &[CamRoom],
-    live: &HashMap<i64, Vec<PeerInfo>>,
-    version: u64,
-) -> Markup {
-    let content = html! {
-        div.vstack {
-            div.panel-head {
-                h1 { "Cam rooms" }
-            }
-            p.muted {
-                "Join a room to stream your camera to everyone in it, or just watch. "
-                "Video goes straight from browser to browser and is never recorded."
-            }
-            (cam_list(user, rooms, live, version))
-            form.card.panel method="post" action="/cams" {
-                h3 { "Open a cam room" }
-                div.form-row {
-                    (field("Name", &html! { input.input.w-full name="name" maxlength="60" required placeholder="Chill corner"; }, None))
-                    button.btn.btn-primary type="submit" { "Open and join" }
-                }
-            }
-        }
-    };
-    layout("Cams", Some(user), Nav::Cams, &content)
-}
-
-/// The cam rooms and who is in each. Polls, so people show up as they join.
-pub fn cam_list(
-    user: &User,
-    rooms: &[CamRoom],
-    live: &HashMap<i64, Vec<PeerInfo>>,
-    version: u64,
-) -> Markup {
-    html! {
-        div.cam-list id="cam-list"
-            hx-get=(format!("/live/cams?v={version}"))
-            hx-trigger=(POLL) hx-swap="outerHTML"
-        {
-            @if rooms.is_empty() { p.empty { "No cam rooms yet. Open the first one below." } }
-            @for room in rooms {
-                @let peers = live.get(&room.id).map_or(&[][..], Vec::as_slice);
-                section.card.panel.cam-card {
-                    div.panel-head {
-                        h3.room-title { (room.name) }
-                        @if peers.is_empty() {
-                            span.badge.badge-ghost { "Empty" }
-                        } @else {
-                            span.badge.badge-accent { (peers.len()) " in the room" }
-                        }
-                    }
-                    @if peers.is_empty() {
-                        p.muted { "Nobody here yet." }
-                    } @else {
-                        ul.cam-people {
-                            @for p in peers {
-                                li {
-                                    span.cam-dot.is-on[p.video] title=(if p.video { "Camera on" } else { "Watching" }) {}
-                                    (p.name)
-                                }
-                            }
-                        }
-                    }
-                    div.row {
-                        a.btn.btn-sm.btn-primary href=(format!("/cams/{}", room.id)) { "Join" }
-                        @if room.can_close(user) {
-                            button.btn.btn-sm.btn-error type="button"
-                                hx-post=(format!("/cams/{}/delete", room.id))
-                                hx-target="#cam-list" hx-swap="outerHTML"
-                                hx-confirm=(format!("Close \"{}\"? Everyone in it is sent out.", room.name))
-                            { "Close" }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// A cam room. The script (`/static/cams.js`) joins, connects to everyone
-/// and builds the video tiles.
-pub fn cam_room_page(user: &User, room: &CamRoom, people: &[Person], ice: &str) -> Markup {
-    let content = html! {
-        div.cam-page id="cam" data-room=(room.id) data-me=(user.id) data-name=(user.display_name) data-ice=(ice) {
-            header.cam-bar {
-                a.btn.btn-sm href="/cams" { "< Cams" }
-                h1.cam-title { (room.name) }
-                span.cam-status id="cam-status" aria-live="polite" {}
-                div.cam-controls id="cam-controls" hidden {
-                    button.btn.btn-sm type="button" id="cam-video" aria-pressed="false" { "Camera" }
-                    button.btn.btn-sm type="button" id="cam-audio" aria-pressed="false" { "Mic" }
-                    button.btn.btn-sm.btn-error type="button" id="cam-leave" { "Leave" }
-                }
-            }
-            div.cam-layout {
-                div.cam-main {
-                    div.card.panel.cam-join id="cam-join" {
-                        h2 { "Join the room" }
-                        p.muted {
-                            "Everyone in the room sees and hears you while your camera and mic are on. "
-                            "You can turn them off any time, or just watch."
-                        }
-                        div.row {
-                            button.btn.btn-primary type="button" id="join-cam" { "Join with camera" }
-                            button.btn type="button" id="join-watch" { "Just watch" }
-                        }
-                        p.field-hint.hint-error id="cam-insecure" hidden {
-                            "Browsers only share a camera on a secure (https) page, so you can only watch here."
-                        }
-                    }
-                    div.cam-grid id="cam-grid" {}
-                }
-                aside.cam-side {
-                    (donate_panel(user, people, None, None))
-                }
-            }
-        }
-        script src="/static/cams.js" defer {}
-    };
-    layout(&room.name, Some(user), Nav::Cams, &content)
 }
 
 // ---------- Donations ----------

@@ -42,12 +42,6 @@ CREATE TABLE IF NOT EXISTS seats (
   since INTEGER NOT NULL,
   PRIMARY KEY (room_id, row, col)
 );
-CREATE TABLE IF NOT EXISTS cam_rooms (
-  id INTEGER PRIMARY KEY,
-  name TEXT NOT NULL,
-  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
-  created_at INTEGER NOT NULL
-);
 CREATE TABLE IF NOT EXISTS donations (
   id INTEGER PRIMARY KEY,
   from_user INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -79,7 +73,9 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     add_column(conn, "rooms", "layout", "TEXT")?;
     // Reusable invite links sign up any number of people until deleted.
     add_column(conn, "invites", "reusable", "INTEGER NOT NULL DEFAULT 0")?;
-    add_column(conn, "invites", "uses", "INTEGER NOT NULL DEFAULT 0")
+    add_column(conn, "invites", "uses", "INTEGER NOT NULL DEFAULT 0")?;
+    // 0.4 had cam rooms; they are gone again.
+    conn.execute_batch("DROP TABLE IF EXISTS cam_rooms")
 }
 
 /// Adds `column` to `table` unless it is there already. Only called with
