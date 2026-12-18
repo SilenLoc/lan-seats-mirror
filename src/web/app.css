@@ -199,7 +199,6 @@ body {
   justify-content: center;
   gap: 2px;
   padding: 3px;
-  overflow: hidden;
   font: inherit;
   text-align: center;
   color: var(--color-base-content);
@@ -216,7 +215,20 @@ body {
     background-color 80ms steps(2);
 }
 
-button.seat { cursor: pointer; }
+button.seat { position: relative; cursor: pointer; }
+
+/* The seat lifts on hover and sinks when pressed. An invisible layer keeps
+   covering the spot it moved away from, so the pointer never slips off the
+   edge: no hover flicker at the bottom, and a press near the top or left
+   edge still counts as a click. The insets add the 3px border. */
+button.seat:hover::after,
+button.seat:active::after {
+  content: "";
+  position: absolute;
+  inset: -3px -3px -5px -3px;
+}
+
+button.seat:active::after { inset: -8px -3px -3px -6px; }
 
 button.seat:hover {
   transform: translateY(-2px);
@@ -252,6 +264,8 @@ button.seat-kick:hover {
 .legend-swatch.seat-free { background: var(--color-base-300); }
 
 .seat-label {
+  max-width: 100%;
+  overflow: hidden;
   font-family: var(--font-pixel-label);
   font-size: clamp(9px, 20cqw, 18px);
   line-height: 1;

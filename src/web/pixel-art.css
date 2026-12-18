@@ -203,6 +203,25 @@
   transform: translate(0, -2px);
 }
 
+/* Keep the spot the button moved away from clickable: without this the
+   pointer slips off its lower edge on hover, and a press near the top or
+   left edge lands outside the sunken button and the click is lost. */
+[data-theme="pixel-art"] .btn { position: relative; }
+
+[data-theme="pixel-art"] .btn:hover:not(:disabled)::after,
+[data-theme="pixel-art"] .btn:active:not(:disabled)::after {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--border));
+  bottom: calc(-1 * var(--border) - 2px);
+}
+
+[data-theme="pixel-art"] .btn:active:not(:disabled)::after {
+  top: calc(-1 * var(--border) - 6px);
+  bottom: calc(-1 * var(--border));
+  left: calc(-1 * var(--border) - 4px);
+}
+
 [data-theme="pixel-art"] .btn:disabled {
   box-shadow: none;
   cursor: not-allowed;

@@ -302,7 +302,7 @@ pub fn seat_plan(user: &User, rooms: &[Room], selected: Option<i64>, version: u6
                     button.btn.btn-sm.btn-secondary type="button"
                         hx-post=(format!("/seats/leave?{room_query}"))
                         hx-target="#seat-plan" hx-swap="outerHTML"
-                    { "Stand up" }
+                    { "Go home" }
                 } @else if rooms.is_empty() {
                     span {
                         @if user.is_admin {
@@ -312,7 +312,7 @@ pub fn seat_plan(user: &User, rooms: &[Room], selected: Option<i64>, version: u6
                         }
                     }
                 } @else {
-                    span { "Pick a free seat to sit down. Click your seat again to stand up." }
+                    span { "Pick a free seat to sit down. Click your seat again to go home." }
                 }
             }
             @if rooms.len() > 1 {
@@ -337,8 +337,8 @@ fn user_cell(user: &User, room: &Room, cell: Cell, label: &str) -> Markup {
     match room.seats.get(&cell) {
         Some(o) if o.user_id == user.id => html! {
             button.seat.seat-mine type="button"
-                title=(format!("{label}: your seat. Click to stand up."))
-                aria-label=(format!("{label}, your seat. Stand up"))
+                title=(format!("{label}: your seat. Click to go home."))
+                aria-label=(format!("{label}, your seat. Go home"))
                 hx-post=(format!("/seats/leave?{room_query}"))
                 hx-target="#seat-plan" hx-swap="outerHTML"
             { (seat_inner(label, Some("You"))) }
