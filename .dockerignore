@@ -1,0 +1,25 @@
+# Files and directories to exclude from Docker build context
+.git
+.gitignore
+.github
+.twig
+.DS_Store
+*.swp
+*.swo
+*~
+
+# Rust build artifacts
+target/
+**/*.rs.bk
+
+# Docker files
+Dockerfile
+Dockerfile.*
+.dockerignore
+
+# Project-specific excludes
+AGENTS.md
+README.md
+mise.toml
+.twig.toml
+.env

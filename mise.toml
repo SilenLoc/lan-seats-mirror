@@ -1,0 +1,34 @@
+[env]
+# Local development: listen on loopback on 8080. The image defaults to 0.0.0.0:80.
+PORT = "8080"
+BIND_ADDRESS = "127.0.0.1"
+RUST_LOG = "info"
+
+[tools]
+rust = { version = "nightly-2026-10-31" }
+# nextest is not in the mise registry, so it comes from the cargo backend.
+# cargo-binstall makes that backend pull the prebuilt release binary.
+"cargo-binstall" = "latest"
+"cargo:cargo-nextest" = "latest"
+watchexec = "2.7.0"
+
+[tasks.run]
+run = 'cargo run'
+
+[tasks.verify]
+run = ['cargo fmt --check', 'cargo clippy --all-targets', 'cargo nextest run']
+
+[tasks.test]
+run = 'cargo nextest run'
+
+[tasks.fmt]
+run = ['cargo fmt', 'cargo clippy --fix --all-targets --allow-dirty']
+
+[tasks.watch]
+run = 'watchexec --exts rs -r cargo run'
+
+[tasks.docker-build]
+run = 'docker buildx build --load -t silenloc/seats .'
+
+[tasks.docker]
+run = 'docker run --rm -p 8080:80 silenloc/seats'

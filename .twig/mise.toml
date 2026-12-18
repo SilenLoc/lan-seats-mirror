@@ -1,0 +1,11 @@
+# Twig CI definition: Twig runs the `ci` task for every branch push that defines it.
+
+[tools]
+rust = { version = "nightly-2026-10-31" }
+"cargo-binstall" = "latest"
+"cargo:cargo-nextest" = "latest"
+
+[tasks.ci]
+# Tasks run from this `.twig/` directory; cargo needs the repository root.
+dir = ".."
+run = ['cargo fmt --check', 'cargo clippy --all-targets', 'cargo nextest run']
