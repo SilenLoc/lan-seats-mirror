@@ -117,10 +117,12 @@ body {
 }
 
 .form-row:has(> .field:only-of-type) { grid-template-columns: minmax(0, 1fr) auto; }
+.form-row.invite-form { grid-template-columns: minmax(0, 1fr) auto auto; }
 
 @media (max-width: 640px) {
   .form-row,
-  .form-row:has(> .field:only-of-type) { grid-template-columns: 1fr; }
+  .form-row:has(> .field:only-of-type),
+  .form-row.invite-form { grid-template-columns: 1fr; }
 }
 
 .auth-wrap { display: grid; place-items: center; padding-top: 4vh; }
@@ -709,6 +711,8 @@ button.seat-kick:hover {
   .invite { grid-template-columns: auto minmax(0, 1fr); }
   .invite-link { grid-column: 1 / -1; }
 }
+
+.check { display: flex; align-items: center; gap: 8px; align-self: end; min-height: 40px; cursor: pointer; }
 
 .table-wrap { overflow-x: auto; }
 .table { width: 100%; }

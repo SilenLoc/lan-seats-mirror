@@ -259,7 +259,7 @@ async fn signup_page(
     let conn = state.db();
     let first = store::user_count(&conn)? == 0;
     let invite = query.invite.trim();
-    let invite_ok = !first && !invite.is_empty() && store::invite_is_unused(&conn, invite)?;
+    let invite_ok = !first && !invite.is_empty() && store::invite_is_valid(&conn, invite)?;
     Ok(html(&views::signup_page(&SignupView {
         first,
         invite,
@@ -282,7 +282,7 @@ struct SignupForm {
     invite: String,
 }
 
-/// The first account becomes the admin; every later one needs an unused invite.
+/// The first account becomes the admin; every later one needs a valid invite.
 #[post("/signup")]
 async fn signup(
     req: HttpRequest,
@@ -302,7 +302,7 @@ async fn signup(
             let conn = state.db();
             let first = store::user_count(&conn)? == 0;
             let invite = form.invite.trim();
-            let invite_ok = !first && store::invite_is_unused(&conn, invite)?;
+            let invite_ok = !first && store::invite_is_valid(&conn, invite)?;
             Ok(page(
                 err.status(),
                 &views::signup_page(&SignupView {

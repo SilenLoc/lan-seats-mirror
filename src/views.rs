@@ -669,9 +669,16 @@ pub fn admin_invites(invites: &[Invite], base_url: &str, fresh: Option<&str>) ->
     html! {
         section.card.panel id="admin-invites" {
             h2 { "Invites" }
-            p.muted { "Each link signs up one person. Send it to them directly." }
-            form.form-row hx-post="/admin/invites" hx-target="#admin-invites" hx-swap="outerHTML" {
+            p.muted {
+                "A normal link signs up one person; send it to them directly. "
+                "A reusable link signs up anyone who has it, as often as needed, until you delete it."
+            }
+            form.form-row.invite-form hx-post="/admin/invites" hx-target="#admin-invites" hx-swap="outerHTML" {
                 (field("Note", &html! { input.input.w-full name="note" maxlength="80" placeholder="Who is it for? (optional)"; }, None))
+                label.check {
+                    input.checkbox type="checkbox" name="reusable" value="1";
+                    span { "Reusable" }
+                }
                 button.btn.btn-primary type="submit" { "Create invite" }
             }
             @if let Some(code) = fresh {
@@ -692,6 +699,27 @@ pub fn admin_invites(invites: &[Invite], base_url: &str, fresh: Option<&str>) ->
 
 fn invite_row(inv: &Invite, base_url: &str) -> Markup {
     let delete = format!("/admin/invites/{}/delete", inv.code);
+    if inv.reusable {
+        return html! {
+            div.invite {
+                span.badge.badge-accent { "Reusable" }
+                span.invite-text {
+                    @if inv.note.is_empty() { "No note" } @else { strong { (inv.note) } }
+                    " / "
+                    @match inv.uses {
+                        0 => "not used yet",
+                        1 => "1 sign-up",
+                        n => { (n) " sign-ups" },
+                    }
+                }
+                input.input.input-sm.invite-link readonly value=(invite_url(base_url, &inv.code)) aria-label="Invite link";
+                button.btn.btn-sm.btn-error type="button"
+                    hx-post=(delete) hx-target="#admin-invites" hx-swap="outerHTML"
+                    hx-confirm="Delete this reusable link? Nobody can sign up with it any more. Accounts made with it stay."
+                { "Delete" }
+            }
+        };
+    }
     if let (Some(used_at), Some(used_by)) = (inv.used_at, &inv.used_by) {
         return html! {
             div.invite.invite-used {
@@ -726,7 +754,12 @@ pub fn admin_people(members: &[Member], admin: &User, version: u64) -> Markup {
             hx-get=(format!("/admin/people?v={version}"))
             hx-trigger=(POLL) hx-swap="outerHTML"
         {
-            h2 { "People" }
+            div.panel-head {
+                h2 { "People" }
+                span.badge.badge-secondary {
+                    (members.len()) " people / " (members.iter().filter(|m| m.is_admin).count()) " admins"
+                }
+            }
             div.table-wrap {
                 table.table {
                     thead { tr { th { "Name" } th { "Seat" } th { "Joined" } th {} } }
@@ -754,6 +787,19 @@ pub fn admin_people(members: &[Member], admin: &User, version: u64) -> Markup {
                                         { "Free seat" }
                                     }
                                     @if m.id != admin.id {
+                                        @if m.is_admin {
+                                            button.btn.btn-sm type="button"
+                                                hx-post=(format!("/admin/users/{}/revoke-admin", m.id))
+                                                hx-target="#admin-people" hx-swap="outerHTML"
+                                                hx-confirm=(format!("Take admin rights away from {}?", m.display_name))
+                                            { "Remove admin" }
+                                        } @else {
+                                            button.btn.btn-sm.btn-secondary type="button"
+                                                hx-post=(format!("/admin/users/{}/grant-admin", m.id))
+                                                hx-target="#admin-people" hx-swap="outerHTML"
+                                                hx-confirm=(format!("Make {} an admin? They can manage rooms, invites and people, including you.", m.display_name))
+                                            { "Make admin" }
+                                        }
                                         button.btn.btn-sm.btn-error type="button"
                                             hx-post=(format!("/admin/users/{}/delete", m.id))
                                             hx-target="#admin-people" hx-swap="outerHTML"

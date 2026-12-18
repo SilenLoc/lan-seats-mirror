@@ -524,3 +524,97 @@ async fn cross_site_requests_are_refused() {
     let resp = test::call_service(&app, req).await;
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 }
+
+#[actix_web::test]
+async fn reusable_invites_work_until_deleted() {
+    let state = new_state();
+    let app = app!(state);
+    let (_, admin) = signup!(app, "alice", "");
+
+    let r = send!(
+        app,
+        Method::POST,
+        "/admin/invites",
+        Some(&admin),
+        &[("note", "everyone"), ("reusable", "1")]
+    );
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.body.contains("Reusable"));
+    let start = r.body.find("signup?invite=").unwrap() + "signup?invite=".len();
+    let code: String = r.body[start..]
+        .chars()
+        .take_while(char::is_ascii_alphanumeric)
+        .collect();
+
+    // Any number of people can join with it.
+    signup!(app, "bob", &code);
+    signup!(app, "carol", &code);
+    let r = send!(app, Method::GET, &format!("/signup?invite={code}"), None);
+    assert!(r.body.contains("Create account"), "{}", r.body);
+    let r = send!(app, Method::GET, "/admin", Some(&admin));
+    assert!(r.body.contains("2 sign-ups"), "{}", r.body);
+
+    // Deleting it stops it; the accounts made with it stay.
+    let r = send!(
+        app,
+        Method::POST,
+        &format!("/admin/invites/{code}/delete"),
+        Some(&admin)
+    );
+    assert_eq!(r.status, StatusCode::OK);
+    let r = send!(
+        app,
+        Method::POST,
+        "/signup",
+        None,
+        &[
+            ("display_name", "Eve"),
+            ("username", "eve"),
+            ("password", "correct horse"),
+            ("invite", code.as_str())
+        ]
+    );
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = send!(app, Method::GET, "/admin", Some(&admin));
+    assert!(r.body.contains("@carol"));
+}
+
+#[actix_web::test]
+async fn admins_can_grant_and_revoke_admin_but_not_for_themselves() {
+    let state = new_state();
+    let app = app!(state);
+    let (_, alice) = signup!(app, "alice", "");
+    let code = invite!(app, alice);
+    let (_, bob) = signup!(app, "bob", &code);
+
+    // Bob is not an admin yet and cannot promote himself.
+    let r = send!(app, Method::POST, "/admin/users/2/grant-admin", Some(&bob));
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+
+    let r = send!(
+        app,
+        Method::POST,
+        "/admin/users/2/grant-admin",
+        Some(&alice)
+    );
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.body.contains("Remove admin"));
+    let r = send!(app, Method::GET, "/admin", Some(&bob));
+    assert_eq!(r.status, StatusCode::OK);
+
+    // Nobody can drop their own rights, so an admin always remains.
+    let r = send!(app, Method::POST, "/admin/users/2/revoke-admin", Some(&bob));
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+
+    // The new admin can demote and remove the first one.
+    let r = send!(app, Method::POST, "/admin/users/1/revoke-admin", Some(&bob));
+    assert_eq!(r.status, StatusCode::OK);
+    let r = send!(app, Method::GET, "/admin", Some(&alice));
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = send!(app, Method::POST, "/admin/users/1/delete", Some(&bob));
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(!r.body.contains("@alice"));
+
+    let r = send!(app, Method::POST, "/admin/users/99/grant-admin", Some(&bob));
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+}

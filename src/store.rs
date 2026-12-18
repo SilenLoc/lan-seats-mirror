@@ -271,6 +271,9 @@ pub struct Invite {
     pub created_at: i64,
     pub used_at: Option<i64>,
     pub used_by: Option<String>,
+    /// A reusable link signs up any number of people until it is deleted.
+    pub reusable: bool,
+    pub uses: i64,
 }
 
 // ---------- Rooms from before the planner store gaps as a JSON list of "row:col" ----------
@@ -403,9 +406,9 @@ pub fn members(conn: &Connection) -> AppResult<Vec<Member>> {
 pub fn invites(conn: &Connection) -> AppResult<Vec<Invite>> {
     Ok(conn
         .prepare(
-            "SELECT i.code, i.note, i.created_at, i.used_at, u.display_name
+            "SELECT i.code, i.note, i.created_at, i.used_at, u.display_name, i.reusable, i.uses
                FROM invites i LEFT JOIN users u ON u.id = i.used_by
-              ORDER BY (i.used_at IS NOT NULL), i.created_at DESC",
+              ORDER BY i.reusable DESC, (i.used_at IS NOT NULL), i.created_at DESC",
         )?
         .query_map([], |r| {
             let used_at: Option<i64> = r.get(3)?;
@@ -417,6 +420,8 @@ pub fn invites(conn: &Connection) -> AppResult<Vec<Invite>> {
                 used_at,
                 // The account may have been removed since; the invite stays used.
                 used_by: used_at.map(|_| used_by.unwrap_or_else(|| "a removed user".into())),
+                reusable: r.get(5)?,
+                uses: r.get(6)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?)
@@ -426,10 +431,12 @@ pub fn user_count(conn: &Connection) -> AppResult<i64> {
     Ok(conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?)
 }
 
-pub fn invite_is_unused(conn: &Connection, code: &str) -> AppResult<bool> {
+/// Whether `code` can still sign someone up: a reusable invite, or a
+/// single-use one nobody has used yet.
+pub fn invite_is_valid(conn: &Connection, code: &str) -> AppResult<bool> {
     Ok(conn
         .query_row(
-            "SELECT used_at IS NULL FROM invites WHERE code = ?1",
+            "SELECT reusable OR used_at IS NULL FROM invites WHERE code = ?1",
             [code],
             |r| r.get::<_, bool>(0),
         )
@@ -461,7 +468,8 @@ pub fn login_candidate(conn: &Connection, username: &str) -> AppResult<Option<(U
 // ---------- Accounts ----------
 
 /// Creates an account. The first account becomes the admin; every later one
-/// needs an unused invite, which this marks as used.
+/// needs a valid invite. A single-use invite is marked as used; a reusable one
+/// only counts the sign-up.
 pub fn create_user(
     conn: &mut Connection,
     display_name: &str,
@@ -471,7 +479,7 @@ pub fn create_user(
 ) -> AppResult<User> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let first = user_count(&tx)? == 0;
-    if !first && (invite.is_empty() || !invite_is_unused(&tx, invite)?) {
+    if !first && (invite.is_empty() || !invite_is_valid(&tx, invite)?) {
         return Err(AppError::forbidden(
             "This invite link is not valid or has already been used. Ask the admin for a new one.",
         ));
@@ -496,7 +504,10 @@ pub fn create_user(
     let id = tx.last_insert_rowid();
     if !first {
         tx.execute(
-            "UPDATE invites SET used_at = ?1, used_by = ?2 WHERE code = ?3",
+            "UPDATE invites SET uses = uses + 1,
+                    used_at = CASE WHEN reusable THEN used_at ELSE ?1 END,
+                    used_by = CASE WHEN reusable THEN used_by ELSE ?2 END
+              WHERE code = ?3",
             params![now, id, invite],
         )?;
     }
@@ -517,11 +528,29 @@ pub fn delete_user(conn: &Connection, admin: &User, id: i64) -> AppResult<()> {
     Ok(())
 }
 
-pub fn create_invite(conn: &Connection, note: &str) -> AppResult<String> {
+/// Makes `id` an admin or a normal user. Admins cannot demote themselves, so
+/// there is always at least one admin left.
+pub fn set_admin(conn: &Connection, admin: &User, id: i64, is_admin: bool) -> AppResult<()> {
+    if id == admin.id {
+        return Err(AppError::bad_request(
+            "You cannot change your own admin rights",
+        ));
+    }
+    let changed = conn.execute(
+        "UPDATE users SET is_admin = ?1 WHERE id = ?2",
+        params![is_admin, id],
+    )?;
+    if changed == 0 {
+        return Err(AppError::not_found("User not found"));
+    }
+    Ok(())
+}
+
+pub fn create_invite(conn: &Connection, note: &str, reusable: bool) -> AppResult<String> {
     let code = random_token(12);
     conn.execute(
-        "INSERT INTO invites (code, note, created_at) VALUES (?1, ?2, ?3)",
-        params![code, note, now_ms()],
+        "INSERT INTO invites (code, note, created_at, reusable) VALUES (?1, ?2, ?3, ?4)",
+        params![code, note, now_ms(), reusable],
     )?;
     Ok(code)
 }

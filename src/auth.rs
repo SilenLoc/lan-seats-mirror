@@ -224,7 +224,7 @@ impl FromRequest for User {
     }
 }
 
-/// A logged-in user who is the admin.
+/// A logged-in user who is an admin.
 pub struct Admin(pub User);
 
 impl FromRequest for Admin {
@@ -236,7 +236,7 @@ impl FromRequest for Admin {
             if user.is_admin {
                 Ok(Admin(user))
             } else {
-                Err(AppError::forbidden("Only the admin can do that"))
+                Err(AppError::forbidden("Only admins can do that"))
             }
         }))
     }

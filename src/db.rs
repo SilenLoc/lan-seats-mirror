@@ -21,7 +21,9 @@ CREATE TABLE IF NOT EXISTS invites (
   note TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
   used_at INTEGER,
-  used_by INTEGER REFERENCES users(id) ON DELETE SET NULL
+  used_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  reusable INTEGER NOT NULL DEFAULT 0,
+  uses INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS rooms (
   id INTEGER PRIMARY KEY,
@@ -58,11 +60,20 @@ fn init(conn: &Connection) -> rusqlite::Result<()> {
 fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     // 0.3: rooms get a free-form plan (JSON). Without one, a room is the old
     // grid of `rows` × `cols` seats minus the `blocked` cells.
-    let has_layout = conn
-        .prepare("SELECT 1 FROM pragma_table_info('rooms') WHERE name = 'layout'")?
-        .exists([])?;
-    if !has_layout {
-        conn.execute_batch("ALTER TABLE rooms ADD COLUMN layout TEXT")?;
+    add_column(conn, "rooms", "layout", "TEXT")?;
+    // Reusable invite links sign up any number of people until deleted.
+    add_column(conn, "invites", "reusable", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column(conn, "invites", "uses", "INTEGER NOT NULL DEFAULT 0")
+}
+
+/// Adds `column` to `table` unless it is there already. Only called with
+/// constant names, never with user input.
+fn add_column(conn: &Connection, table: &str, column: &str, decl: &str) -> rusqlite::Result<()> {
+    let exists = conn
+        .prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")?
+        .exists([table, column])?;
+    if !exists {
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"))?;
     }
     Ok(())
 }
@@ -79,4 +90,29 @@ pub fn open_in_memory() -> rusqlite::Result<Connection> {
     let conn = Connection::open_in_memory()?;
     init(&conn)?;
     Ok(conn)
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::Connection;
+
+    #[test]
+    fn old_invite_tables_gain_the_new_columns() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE invites (code TEXT PRIMARY KEY, note TEXT NOT NULL DEFAULT '',
+               created_at INTEGER NOT NULL, used_at INTEGER, used_by INTEGER);
+             INSERT INTO invites (code, created_at) VALUES ('old', 1);",
+        )
+        .unwrap();
+        super::init(&conn).unwrap();
+        super::init(&conn).unwrap();
+        let (reusable, uses): (bool, i64) = conn
+            .query_row("SELECT reusable, uses FROM invites", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert!(!reusable);
+        assert_eq!(uses, 0);
+    }
 }

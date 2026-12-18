@@ -34,6 +34,8 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
         .service(people)
         .service(free_seat)
         .service(delete_user)
+        .service(grant_admin)
+        .service(revoke_admin)
         .service(clear_messages);
 }
 
@@ -248,6 +250,9 @@ async fn clear_seat(
 struct InviteForm {
     #[serde(default)]
     note: String,
+    /// A checkbox: present (any value) when ticked.
+    #[serde(default)]
+    reusable: Option<String>,
 }
 
 #[post("/admin/invites")]
@@ -263,7 +268,7 @@ async fn create_invite(
         text(&form.note, "Note", 1, 80)?
     };
     let conn = state.db();
-    let code = store::create_invite(&conn, &note)?;
+    let code = store::create_invite(&conn, &note, form.reusable.is_some())?;
     let invites = store::invites(&conn)?;
     drop(conn);
     state.changed();
@@ -315,6 +320,20 @@ async fn free_seat(state: Data, admin: Admin, id: web::Path<i64>) -> AppResult<H
 #[post("/admin/users/{id}/delete")]
 async fn delete_user(state: Data, admin: Admin, id: web::Path<i64>) -> AppResult<HttpResponse> {
     store::delete_user(&state.db(), &admin.0, id.into_inner())?;
+    state.changed();
+    render_people(&state, &admin)
+}
+
+#[post("/admin/users/{id}/grant-admin")]
+async fn grant_admin(state: Data, admin: Admin, id: web::Path<i64>) -> AppResult<HttpResponse> {
+    store::set_admin(&state.db(), &admin.0, id.into_inner(), true)?;
+    state.changed();
+    render_people(&state, &admin)
+}
+
+#[post("/admin/users/{id}/revoke-admin")]
+async fn revoke_admin(state: Data, admin: Admin, id: web::Path<i64>) -> AppResult<HttpResponse> {
+    store::set_admin(&state.db(), &admin.0, id.into_inner(), false)?;
     state.changed();
     render_people(&state, &admin)
 }
